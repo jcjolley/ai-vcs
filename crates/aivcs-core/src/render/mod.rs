@@ -1,6 +1,8 @@
+mod rust;
 mod typescript;
 mod snapshot;
 
+pub use rust::RustRenderer;
 pub use typescript::TypeScriptRenderer;
 pub use snapshot::{SnapshotManager, DriftResult, DriftStatus};
 

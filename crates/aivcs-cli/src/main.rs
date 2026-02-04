@@ -140,6 +140,24 @@ fn cmd_init(root: &Path, name: Option<&str>, json: bool) -> Result<()> {
         });
     }
 
+    // Seed primitive types for Rust
+    let rust_primitives = [
+        "bool", "char", "str", "String",
+        "i8", "i16", "i32", "i64", "i128", "isize",
+        "u8", "u16", "u32", "u64", "u128", "usize",
+        "f32", "f64", "()",
+    ];
+    for prim in &rust_primitives {
+        let _ = db.create_type_node(TypeNodeInput {
+            id: prim.to_string(),
+            kind: TypeKind::Primitive,
+            language: Some("rust".into()),
+            defined_by: None,
+            package: None,
+            version: None,
+        });
+    }
+
     // Write default config
     let project_name = name.unwrap_or_else(|| {
         root.file_name()
@@ -156,6 +174,11 @@ version = "0.1.0"
 source_root = "src"
 file_extensions = [".ts", ".tsx"]
 test_command = "npx vitest run --reporter=json {{file}}"
+
+[languages.rust]
+source_root = "src"
+file_extensions = [".rs"]
+test_command = "cargo test --lib {{module}} -- --exact"
 
 [embedding]
 backend = "onnx"

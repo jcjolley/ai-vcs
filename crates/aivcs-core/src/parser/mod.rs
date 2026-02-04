@@ -1,6 +1,8 @@
+pub mod rust;
 pub mod typescript;
 mod type_string;
 
+pub use rust::RustParser;
 pub use typescript::TypeScriptParser;
 pub use type_string::{parse_type_string, TypeStringInfo};
 
@@ -43,10 +45,19 @@ pub fn module_name_from_path(file_path: &Path) -> String {
         .or_else(|| stripped.strip_suffix(".rs"))
         .unwrap_or(stripped);
 
-    // Handle index files — strip the trailing /index
+    // Handle index/mod files — strip the trailing /index, /mod, /lib
     let without_index = without_ext
         .strip_suffix("/index")
+        .or_else(|| without_ext.strip_suffix("/mod"))
+        .or_else(|| without_ext.strip_suffix("/lib"))
         .unwrap_or(without_ext);
+
+    // Handle top-level lib.rs/mod.rs — becomes the directory name or "lib"
+    let without_index = if without_index == "lib" || without_index == "mod" {
+        "lib"
+    } else {
+        without_index
+    };
 
     // Convert path separators to dots
     without_index.replace('/', ".")
@@ -64,5 +75,10 @@ mod tests {
         assert_eq!(module_name_from_path(Path::new("src/utils.ts")), "utils");
         assert_eq!(module_name_from_path(Path::new("login.ts")), "login");
         assert_eq!(module_name_from_path(Path::new("src/deep/nested/module.ts")), "deep.nested.module");
+        // Rust paths
+        assert_eq!(module_name_from_path(Path::new("src/parser/mod.rs")), "parser");
+        assert_eq!(module_name_from_path(Path::new("src/lib.rs")), "lib");
+        assert_eq!(module_name_from_path(Path::new("src/parser/rust.rs")), "parser.rust");
+        assert_eq!(module_name_from_path(Path::new("src/main.rs")), "main");
     }
 }
