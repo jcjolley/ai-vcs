@@ -5,3 +5,4 @@ pub mod parser;
 pub mod graph;
 pub mod pipeline;
 pub mod embedding;
+pub mod render;

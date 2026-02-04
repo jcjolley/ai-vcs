@@ -941,6 +941,151 @@ impl SqliteStorage {
         )?;
         Ok(count as usize)
     }
+
+    // ================================================================
+    // File Snapshot CRUD
+    // ================================================================
+
+    pub fn upsert_file_snapshot(&self, snapshot: &FileSnapshot) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO file_snapshots (file_path, content, hash, preamble, state, generated, rendered_at, materialized_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(file_path) DO UPDATE SET
+                content = ?2, hash = ?3, preamble = ?4, state = ?5,
+                generated = ?6, rendered_at = ?7, materialized_at = ?8",
+            params![
+                snapshot.file_path,
+                snapshot.content,
+                snapshot.hash,
+                snapshot.preamble,
+                snapshot.state.as_str(),
+                snapshot.generated as i32,
+                snapshot.rendered_at,
+                snapshot.materialized_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_file_snapshot(&self, file_path: &str) -> Result<Option<FileSnapshot>> {
+        self.conn
+            .query_row(
+                "SELECT file_path, content, hash, preamble, state, generated, rendered_at, materialized_at
+                 FROM file_snapshots WHERE file_path = ?1",
+                params![file_path],
+                |row| {
+                    Ok(FileSnapshot {
+                        file_path: row.get(0)?,
+                        content: row.get(1)?,
+                        hash: row.get(2)?,
+                        preamble: row.get(3)?,
+                        state: FileState::from_str(&row.get::<_, String>(4)?)
+                            .unwrap_or(FileState::Missing),
+                        generated: row.get::<_, i32>(5)? != 0,
+                        rendered_at: row.get(6)?,
+                        materialized_at: row.get(7)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn list_file_snapshots(&self, state: Option<FileState>) -> Result<Vec<FileSnapshot>> {
+        let mut sql = String::from(
+            "SELECT file_path, content, hash, preamble, state, generated, rendered_at, materialized_at
+             FROM file_snapshots",
+        );
+        let mut param_values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
+
+        if let Some(s) = state {
+            param_values.push(Box::new(s.as_str().to_string()));
+            sql.push_str(&format!(" WHERE state = ?{}", param_values.len()));
+        }
+
+        sql.push_str(" ORDER BY file_path");
+
+        let params_refs: Vec<&dyn rusqlite::types::ToSql> =
+            param_values.iter().map(|p| p.as_ref()).collect();
+
+        let mut stmt = self.conn.prepare(&sql)?;
+        let snapshots = stmt
+            .query_map(params_refs.as_slice(), |row| {
+                Ok(FileSnapshot {
+                    file_path: row.get(0)?,
+                    content: row.get(1)?,
+                    hash: row.get(2)?,
+                    preamble: row.get(3)?,
+                    state: FileState::from_str(&row.get::<_, String>(4)?)
+                        .unwrap_or(FileState::Missing),
+                    generated: row.get::<_, i32>(5)? != 0,
+                    rendered_at: row.get(6)?,
+                    materialized_at: row.get(7)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(snapshots)
+    }
+
+    pub fn update_file_snapshot_state(
+        &self,
+        file_path: &str,
+        state: FileState,
+        materialized_at: Option<i64>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE file_snapshots SET state = ?1, materialized_at = ?2 WHERE file_path = ?3",
+            params![state.as_str(), materialized_at, file_path],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_file_snapshot(&self, file_path: &str) -> Result<bool> {
+        let rows = self.conn.execute(
+            "DELETE FROM file_snapshots WHERE file_path = ?1",
+            params![file_path],
+        )?;
+        Ok(rows > 0)
+    }
+
+    /// Get all entities that belong to a file path.
+    pub fn get_entities_for_file(&self, file_path: &str) -> Result<Vec<Entity>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, kind, parent_id, source, state, version_ns, file_path,
+                    leading_comments, trailing_comments, created_at, modified_at
+             FROM entities WHERE file_path = ?1 ORDER BY name",
+        )?;
+        let entities = stmt
+            .query_map(params![file_path], |row| {
+                Ok(Entity {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    kind: EntityKind::from_str(&row.get::<_, String>(2)?).unwrap_or(EntityKind::Function),
+                    parent_id: row.get(3)?,
+                    source: row.get(4)?,
+                    state: EntityState::from_str(&row.get::<_, String>(5)?).unwrap_or(EntityState::Defined),
+                    version_ns: row.get(6)?,
+                    file_path: row.get(7)?,
+                    leading_comments: row.get(8)?,
+                    trailing_comments: row.get(9)?,
+                    created_at: row.get(10)?,
+                    modified_at: row.get(11)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(entities)
+    }
+
+    /// Get all unique file paths that have entities.
+    pub fn get_entity_file_paths(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT file_path FROM entities WHERE file_path IS NOT NULL ORDER BY file_path",
+        )?;
+        let paths = stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<std::result::Result<Vec<String>, _>>()?;
+        Ok(paths)
+    }
 }
 
 // ================================================================
