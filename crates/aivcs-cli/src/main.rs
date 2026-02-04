@@ -67,6 +67,24 @@ enum Commands {
 
     /// Check for drift between snapshots and disk files
     Drift,
+
+    /// Ingest a file from disk into the entity graph
+    Ingest {
+        /// File path to ingest
+        file: String,
+        /// Language (typescript or rust)
+        #[arg(long, default_value = "typescript")]
+        lang: String,
+        /// Override: mark ingested entities as IMPLEMENTED (default: DEFINED)
+        #[arg(long)]
+        force: bool,
+    },
+
+    /// Show entity change history
+    History {
+        /// Entity name or ID
+        name: String,
+    },
 }
 
 fn main() -> Result<()> {
@@ -87,6 +105,8 @@ fn main() -> Result<()> {
         Commands::Status => cmd_status(&root, cli.json),
         Commands::Render { file, materialize } => cmd_render(&root, &file, materialize, cli.json),
         Commands::Drift => cmd_drift(&root, cli.json),
+        Commands::Ingest { file, lang, force } => cmd_ingest(&root, &file, &lang, force, cli.json),
+        Commands::History { name } => cmd_history(&root, &name, cli.json),
     }
 }
 
@@ -477,6 +497,115 @@ fn cmd_drift(root: &Path, json: bool) -> Result<()> {
                 );
             }
             println!("\nRun `aivcs ingest` to bring external changes into the graph.");
+        }
+    }
+
+    Ok(())
+}
+
+fn cmd_ingest(root: &Path, file_path: &str, lang: &str, force: bool, json: bool) -> Result<()> {
+    let db = open_db(root)?;
+
+    let parser: Box<dyn aivcs_core::parser::LanguageParser> = match lang {
+        "typescript" | "ts" => Box::new(aivcs_core::parser::TypeScriptParser),
+        "rust" | "rs" => Box::new(aivcs_core::parser::RustParser),
+        other => anyhow::bail!("unsupported language: {}. Use 'typescript' or 'rust'.", other),
+    };
+
+    let result = aivcs_core::ingest::ingest_file(&db, root, file_path, parser.as_ref(), force)?;
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+            "status": "ingested",
+            "file_path": result.file_path,
+            "chain_id": result.chain_id,
+            "new_entities": result.new_entities,
+            "updated_entities": result.updated_entities,
+            "matched_count": result.matched_entities.len(),
+        }))?);
+    } else {
+        println!("Ingested: {}", result.file_path);
+        if !result.new_entities.is_empty() {
+            println!("  New entities ({}):", result.new_entities.len());
+            for name in &result.new_entities {
+                println!("    + {}{}", name, if force { "" } else { " [DEFINED]" });
+            }
+        }
+        if !result.updated_entities.is_empty() {
+            println!("  Updated entities ({}):", result.updated_entities.len());
+            for name in &result.updated_entities {
+                println!("    ~ {}", name);
+            }
+        }
+        let unchanged = result.matched_entities.iter().filter(|m| !m.source_changed).count();
+        if unchanged > 0 {
+            println!("  Unchanged: {}", unchanged);
+        }
+        println!("  Chain: {}", result.chain_id);
+    }
+
+    Ok(())
+}
+
+fn cmd_history(root: &Path, name: &str, json: bool) -> Result<()> {
+    let db = open_db(root)?;
+
+    let entity = db
+        .get_entity_by_name(name, None)?
+        .or_else(|| db.get_entity(name).ok().flatten());
+
+    let Some(entity) = entity else {
+        if json {
+            println!("{}", serde_json::json!({"error": "entity not found", "name": name}));
+        } else {
+            eprintln!("Entity not found: {}", name);
+        }
+        return Ok(());
+    };
+
+    let diffs = aivcs_core::history::entity_history(&db, &entity.id)?;
+
+    if json {
+        let items: Vec<serde_json::Value> = diffs
+            .iter()
+            .map(|d| {
+                serde_json::json!({
+                    "change_type": format!("{:?}", d.change_type),
+                    "old_name": d.old_name,
+                    "new_name": d.new_name,
+                    "old_state": d.old_state.as_ref().map(|s| s.as_str()),
+                    "new_state": d.new_state.as_ref().map(|s| s.as_str()),
+                    "source_changed": d.old_source != d.new_source,
+                })
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+            "entity_id": entity.id,
+            "entity_name": entity.name,
+            "changes": items,
+            "change_count": items.len(),
+        }))?);
+    } else {
+        println!("History for {} ({})", entity.name, entity.id);
+        if diffs.is_empty() {
+            println!("  No changes recorded.");
+        } else {
+            for (i, d) in diffs.iter().enumerate() {
+                println!("  {}. {:?}", i + 1, d.change_type);
+                if let (Some(old), Some(new)) = (&d.old_name, &d.new_name) {
+                    if old != new {
+                        println!("     renamed: {} → {}", old, new);
+                    }
+                }
+                if let (Some(old), Some(new)) = (&d.old_state, &d.new_state) {
+                    if old != new {
+                        println!("     state: {} → {}", old.as_str(), new.as_str());
+                    }
+                }
+                if d.old_source != d.new_source {
+                    println!("     source changed");
+                }
+            }
         }
     }
 

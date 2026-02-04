@@ -1,6 +1,6 @@
 mod rust;
 mod typescript;
-mod snapshot;
+pub(crate) mod snapshot;
 
 pub use rust::RustRenderer;
 pub use typescript::TypeScriptRenderer;

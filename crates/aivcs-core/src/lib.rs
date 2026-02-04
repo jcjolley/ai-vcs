@@ -6,3 +6,5 @@ pub mod graph;
 pub mod pipeline;
 pub mod embedding;
 pub mod render;
+pub mod history;
+pub mod ingest;
