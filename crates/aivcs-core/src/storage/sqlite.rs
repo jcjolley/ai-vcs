@@ -169,9 +169,9 @@ impl SqliteStorage {
             .get_entity(id)?
             .ok_or_else(|| AivcsError::EntityNotFound(id.to_string()))?;
 
-        // Validate state transition if requested
+        // Validate state transition if requested (no-op transitions are always allowed)
         if let Some(new_state) = updates.state {
-            if !existing.state.can_transition_to(new_state) {
+            if new_state != existing.state && !existing.state.can_transition_to(new_state) {
                 return Err(AivcsError::InvalidEntityTransition {
                     from: existing.state.as_str().to_string(),
                     to: new_state.as_str().to_string(),
@@ -751,6 +751,105 @@ impl SqliteStorage {
             snapshot_at: now,
         })
     }
+
+    // ================================================================
+    // Test Proves CRUD
+    // ================================================================
+
+    pub fn create_test_proves(
+        &self,
+        adr_id: &str,
+        proves: &[(i32, &str)],
+    ) -> Result<()> {
+        for (criterion_ordinal, prove_text) in proves {
+            self.conn.execute(
+                "INSERT INTO test_proves (adr_id, criterion_ordinal, prove_text)
+                 VALUES (?1, ?2, ?3)",
+                params![adr_id, criterion_ordinal, prove_text],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn get_test_proves(&self, adr_id: &str) -> Result<Vec<(i32, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT criterion_ordinal, prove_text FROM test_proves
+             WHERE adr_id = ?1 ORDER BY criterion_ordinal",
+        )?;
+        let proves = stmt
+            .query_map(params![adr_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(proves)
+    }
+
+    pub fn delete_test_proves(&self, adr_id: &str) -> Result<u64> {
+        let rows = self
+            .conn
+            .execute("DELETE FROM test_proves WHERE adr_id = ?1", params![adr_id])?;
+        Ok(rows as u64)
+    }
+
+    // ================================================================
+    // Conflict Detection
+    // ================================================================
+
+    /// Check 1: Has any chain committed changes to overlapping entities since our base_version?
+    pub fn detect_version_conflicts(
+        &self,
+        chain_id: &str,
+        base_version: i64,
+    ) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT ce.entity_id FROM chains c
+             JOIN chain_entities ce ON ce.chain_id = c.id
+             WHERE c.phase = 'COMMITTED'
+               AND c.committed_version > ?1
+               AND ce.entity_id IN (SELECT entity_id FROM chain_entities WHERE chain_id = ?2)",
+        )?;
+        let ids = stmt
+            .query_map(params![base_version, chain_id], |row| row.get(0))?
+            .collect::<std::result::Result<Vec<String>, _>>()?;
+        Ok(ids)
+    }
+
+    /// Check 2: Is another in-flight chain touching our entities?
+    pub fn detect_active_conflicts(
+        &self,
+        chain_id: &str,
+    ) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT ce.entity_id FROM chains c
+             JOIN chain_entities ce ON ce.chain_id = c.id
+             WHERE c.id != ?1
+               AND c.phase IN ('DEFINE', 'SPECIFY', 'IMPLEMENT', 'BLOCKED')
+               AND ce.entity_id IN (SELECT entity_id FROM chain_entities WHERE chain_id = ?1)",
+        )?;
+        let ids = stmt
+            .query_map(params![chain_id], |row| row.get(0))?
+            .collect::<std::result::Result<Vec<String>, _>>()?;
+        Ok(ids)
+    }
+
+    /// Update a chain's base_version (for rebase after conflict resolution).
+    pub fn update_chain_base_version(&self, chain_id: &str, new_base: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE chains SET base_version = ?1 WHERE id = ?2",
+            params![new_base, chain_id],
+        )?;
+        Ok(())
+    }
+
+    /// Delete an ADR and all its child rows (cascading).
+    pub fn delete_adr(&self, id: &str) -> Result<bool> {
+        let rows = self
+            .conn
+            .execute("DELETE FROM adrs WHERE id = ?1", params![id])?;
+        Ok(rows > 0)
+    }
+
+    // ================================================================
+    // Entity Snapshot CRUD
+    // ================================================================
 
     pub fn get_entity_snapshots(&self, entity_id: &str) -> Result<Vec<EntitySnapshot>> {
         let mut stmt = self.conn.prepare(
