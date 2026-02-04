@@ -1,0 +1,12 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/aivcs-core",
+    "crates/aivcs-mcp",
+    "crates/aivcs-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"

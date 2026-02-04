@@ -1,0 +1,17 @@
+[package]
+name = "aivcs-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CLI for AI-VCS"
+
+[[bin]]
+name = "aivcs"
+path = "src/main.rs"
+
+[dependencies]
+aivcs-core = { path = "../aivcs-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+anyhow = "1"
