@@ -874,4 +874,89 @@ impl SqliteStorage {
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(snaps)
     }
+
+    // ================================================================
+    // Embedding CRUD
+    // ================================================================
+
+    /// Store or update an embedding for an entity.
+    pub fn upsert_embedding(&self, entity_id: &str, embedding: &[f32]) -> Result<()> {
+        let blob = floats_to_blob(embedding);
+        let now = Self::now_ms();
+        self.conn.execute(
+            "INSERT INTO entity_embeddings (entity_id, embedding, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(entity_id) DO UPDATE SET embedding = ?2, updated_at = ?3",
+            params![entity_id, blob, now],
+        )?;
+        Ok(())
+    }
+
+    /// Get the embedding for an entity.
+    pub fn get_embedding(&self, entity_id: &str) -> Result<Option<Vec<f32>>> {
+        self.conn
+            .query_row(
+                "SELECT embedding FROM entity_embeddings WHERE entity_id = ?1",
+                params![entity_id],
+                |row| {
+                    let blob: Vec<u8> = row.get(0)?;
+                    Ok(blob_to_floats(&blob))
+                },
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    /// Get all embeddings (for brute-force search).
+    /// Returns (entity_id, embedding) pairs.
+    pub fn get_all_embeddings(&self) -> Result<Vec<(String, Vec<f32>)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT entity_id, embedding FROM entity_embeddings",
+        )?;
+        let results = stmt
+            .query_map([], |row| {
+                let id: String = row.get(0)?;
+                let blob: Vec<u8> = row.get(1)?;
+                Ok((id, blob_to_floats(&blob)))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(results)
+    }
+
+    /// Delete an entity's embedding.
+    pub fn delete_embedding(&self, entity_id: &str) -> Result<bool> {
+        let rows = self.conn.execute(
+            "DELETE FROM entity_embeddings WHERE entity_id = ?1",
+            params![entity_id],
+        )?;
+        Ok(rows > 0)
+    }
+
+    /// Count total embeddings stored.
+    pub fn count_embeddings(&self) -> Result<usize> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM entity_embeddings",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(count as usize)
+    }
+}
+
+// ================================================================
+// Embedding serialization helpers
+// ================================================================
+
+fn floats_to_blob(floats: &[f32]) -> Vec<u8> {
+    let mut blob = Vec::with_capacity(floats.len() * 4);
+    for f in floats {
+        blob.extend_from_slice(&f.to_le_bytes());
+    }
+    blob
+}
+
+fn blob_to_floats(blob: &[u8]) -> Vec<f32> {
+    blob.chunks_exact(4)
+        .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+        .collect()
 }
