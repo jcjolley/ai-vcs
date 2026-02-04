@@ -66,19 +66,23 @@ pub fn ingest_file(
 
         match existing {
             Some(entity) => {
-                // Existing entity — check if source changed
+                // Existing entity — check if source changed or state needs updating
                 let source_changed = entity.source.as_deref() != Some(&parsed.source);
+                let state_needs_update = force && entity.state != EntityState::Implemented;
 
-                if source_changed {
-                    // Update entity source
-                    storage.update_entity(
-                        &entity.id,
-                        EntityUpdate {
-                            source: Some(Some(parsed.source.clone())),
-                            file_path: Some(Some(file_path.to_string())),
-                            ..Default::default()
-                        },
-                    )?;
+                if source_changed || state_needs_update {
+                    let mut update = EntityUpdate::default();
+
+                    if source_changed {
+                        update.source = Some(Some(parsed.source.clone()));
+                        update.file_path = Some(Some(file_path.to_string()));
+                    }
+
+                    if state_needs_update {
+                        update.state = Some(EntityState::Implemented);
+                    }
+
+                    storage.update_entity(&entity.id, update)?;
                     updated_entities.push(entity.name.clone());
                 }
 
