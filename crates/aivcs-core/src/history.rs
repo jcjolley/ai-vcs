@@ -26,13 +26,13 @@ pub enum ChangeType {
 }
 
 /// Diff the current entity state against its most recent snapshot.
-pub fn diff_entity(storage: &dyn Storage, entity_id: &str) -> Result<Option<EntityDiff>> {
-    let entity = match storage.get_entity(entity_id)? {
+pub async fn diff_entity(storage: &dyn Storage, entity_id: &str) -> Result<Option<EntityDiff>> {
+    let entity = match storage.get_entity(entity_id).await? {
         Some(e) => e,
         None => return Ok(None),
     };
 
-    let snapshots = storage.get_entity_snapshots(entity_id)?;
+    let snapshots = storage.get_entity_snapshots(entity_id).await?;
 
     if snapshots.is_empty() {
         // New entity — no previous snapshot
@@ -111,11 +111,11 @@ pub fn diff_snapshots(older: &EntitySnapshot, newer: &EntitySnapshot) -> EntityD
 }
 
 /// Get the history of an entity (all snapshots + current diff).
-pub fn entity_history(
+pub async fn entity_history(
     storage: &dyn Storage,
     entity_id: &str,
 ) -> Result<Vec<EntityDiff>> {
-    let snapshots = storage.get_entity_snapshots(entity_id)?;
+    let snapshots = storage.get_entity_snapshots(entity_id).await?;
     let mut diffs = Vec::new();
 
     // Diff between consecutive snapshots (oldest to newest)
@@ -125,7 +125,7 @@ pub fn entity_history(
     }
 
     // Diff current state against latest snapshot
-    if let Some(current_diff) = diff_entity(storage, entity_id)? {
+    if let Some(current_diff) = diff_entity(storage, entity_id).await? {
         diffs.push(current_diff);
     }
 

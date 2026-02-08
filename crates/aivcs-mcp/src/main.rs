@@ -1,8 +1,8 @@
-use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use aivcs_core::embedding::{MockEmbedding, SemanticSearch};
 use aivcs_core::graph::WhatIfAnalysis;
@@ -274,7 +274,7 @@ struct McpServer {
 }
 
 impl McpServer {
-    fn new(db_path: &str) -> anyhow::Result<Self> {
+    async fn new(db_path: &str) -> anyhow::Result<Self> {
         let db_path = std::path::Path::new(db_path);
         let project_root = db_path
             .parent()
@@ -295,7 +295,7 @@ impl McpServer {
                     Box::new(aivcs_core::storage::PostgresStorage::connect_with_schema(
                         &connection,
                         &cfg.storage.schema,
-                    )?)
+                    ).await?)
                 }
                 #[cfg(not(feature = "postgresql"))]
                 {
@@ -304,7 +304,7 @@ impl McpServer {
                 }
             }
             _ => {
-                Box::new(SqliteStorage::open(db_path)?)
+                Box::new(SqliteStorage::open(db_path).await?)
             }
         };
 
@@ -319,8 +319,8 @@ impl McpServer {
 // Tool dispatch
 // ================================================================
 
-fn handle_tool_call(server: &McpServer, name: &str, args: &Value) -> McpToolResult {
-    match dispatch_tool(server, name, args) {
+async fn handle_tool_call(server: &McpServer, name: &str, args: &Value) -> McpToolResult {
+    match dispatch_tool(server, name, args).await {
         Ok(result) => McpToolResult {
             content: vec![McpContent {
                 content_type: "text".into(),
@@ -338,25 +338,25 @@ fn handle_tool_call(server: &McpServer, name: &str, args: &Value) -> McpToolResu
     }
 }
 
-fn dispatch_tool(
+async fn dispatch_tool(
     server: &McpServer,
     name: &str,
     args: &Value,
 ) -> Result<Value, aivcs_core::error::AivcsError> {
     match name {
-        "aivcs_get" => tool_get(server, args),
-        "aivcs_list" => tool_list(server, args),
-        "aivcs_search" => tool_search(server, args),
-        "aivcs_status" => tool_status(server),
-        "aivcs_whatIf" => tool_whatif(server, args),
-        "aivcs_commit" => tool_commit(server, args),
-        "aivcs_patch" => tool_patch(server, args),
-        "aivcs_abandon" => tool_abandon(server, args),
-        "aivcs_history" => tool_history(server, args),
-        "aivcs_render" => tool_render(server, args),
-        "aivcs_entity" => tool_entity(server, args),
-        "aivcs_relate" => tool_relate(server, args),
-        "aivcs_relationships" => tool_relationships(server, args),
+        "aivcs_get" => tool_get(server, args).await,
+        "aivcs_list" => tool_list(server, args).await,
+        "aivcs_search" => tool_search(server, args).await,
+        "aivcs_status" => tool_status(server).await,
+        "aivcs_whatIf" => tool_whatif(server, args).await,
+        "aivcs_commit" => tool_commit(server, args).await,
+        "aivcs_patch" => tool_patch(server, args).await,
+        "aivcs_abandon" => tool_abandon(server, args).await,
+        "aivcs_history" => tool_history(server, args).await,
+        "aivcs_render" => tool_render(server, args).await,
+        "aivcs_entity" => tool_entity(server, args).await,
+        "aivcs_relate" => tool_relate(server, args).await,
+        "aivcs_relationships" => tool_relationships(server, args).await,
         _ => Err(aivcs_core::error::AivcsError::ValidationFailed(format!(
             "unknown tool: {}",
             name
@@ -364,7 +364,7 @@ fn dispatch_tool(
     }
 }
 
-fn tool_get(
+async fn tool_get(
     server: &McpServer,
     args: &Value,
 ) -> Result<Value, aivcs_core::error::AivcsError> {
@@ -374,11 +374,12 @@ fn tool_get(
         .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
         .unwrap_or_default();
 
-    let entity = server
-        .storage
-        .get_entity_by_name(name, None)?
-        .or_else(|| server.storage.get_entity(name).ok().flatten())
-        .ok_or_else(|| aivcs_core::error::AivcsError::EntityNotFound(name.to_string()))?;
+    let entity = match server.storage.get_entity_by_name(name, None).await? {
+        Some(e) => Some(e),
+        None => server.storage.get_entity(name).await.ok().flatten(),
+    };
+
+    let entity = entity.ok_or_else(|| aivcs_core::error::AivcsError::EntityNotFound(name.to_string()))?;
 
     let mut obj = serde_json::json!({
         "id": entity.id,
@@ -394,8 +395,8 @@ fn tool_get(
     }
 
     if include.contains(&"relationships") {
-        let from = server.storage.get_relationships_from(&entity.id)?;
-        let to = server.storage.get_relationships_to(&entity.id)?;
+        let from = server.storage.get_relationships_from(&entity.id).await?;
+        let to = server.storage.get_relationships_to(&entity.id).await?;
         obj["relationships_from"] = serde_json::to_value(&from)
             .map_err(|e| aivcs_core::error::AivcsError::ValidationFailed(e.to_string()))?;
         obj["relationships_to"] = serde_json::to_value(&to)
@@ -405,7 +406,7 @@ fn tool_get(
     Ok(obj)
 }
 
-fn tool_list(
+async fn tool_list(
     server: &McpServer,
     args: &Value,
 ) -> Result<Value, aivcs_core::error::AivcsError> {
@@ -413,7 +414,7 @@ fn tool_list(
     let state = args["state"].as_str().and_then(EntityState::from_str);
     let limit = args["limit"].as_u64().unwrap_or(50) as usize;
 
-    let mut entities = server.storage.list_entities(kind, state, None)?;
+    let mut entities = server.storage.list_entities(kind, state, None).await?;
     entities.truncate(limit);
 
     let items: Vec<Value> = entities
@@ -432,7 +433,7 @@ fn tool_list(
     Ok(serde_json::json!({"entities": items, "count": items.len()}))
 }
 
-fn tool_search(
+async fn tool_search(
     server: &McpServer,
     args: &Value,
 ) -> Result<Value, aivcs_core::error::AivcsError> {
@@ -442,7 +443,7 @@ fn tool_search(
     // Try semantic search first
     let backend = MockEmbedding::new(384);
     let search = SemanticSearch::new(&server.storage, &backend);
-    let results = search.search(query, limit)?;
+    let results = search.search(query, limit).await?;
 
     if !results.is_empty() {
         let items: Vec<Value> = results
@@ -461,7 +462,7 @@ fn tool_search(
     }
 
     // Fallback: substring match on entity names
-    let all = server.storage.list_entities(None, None, None)?;
+    let all = server.storage.list_entities(None, None, None).await?;
     let query_lower = query.to_lowercase();
     let matched: Vec<Value> = all
         .iter()
@@ -480,13 +481,13 @@ fn tool_search(
     Ok(serde_json::json!({"results": matched, "method": "substring"}))
 }
 
-fn tool_status(
+async fn tool_status(
     server: &McpServer,
 ) -> Result<Value, aivcs_core::error::AivcsError> {
-    let entities = server.storage.list_entities(None, None, None)?;
-    let chains = server.storage.list_chains(None, None)?;
-    let version = server.storage.get_version()?;
-    let embeddings = server.storage.count_embeddings()?;
+    let entities = server.storage.list_entities(None, None, None).await?;
+    let chains = server.storage.list_chains(None, None).await?;
+    let version = server.storage.get_version().await?;
+    let embeddings = server.storage.count_embeddings().await?;
 
     Ok(serde_json::json!({
         "version": version,
@@ -503,7 +504,7 @@ fn tool_status(
     }))
 }
 
-fn tool_whatif(
+async fn tool_whatif(
     server: &McpServer,
     args: &Value,
 ) -> Result<Value, aivcs_core::error::AivcsError> {
@@ -514,18 +515,18 @@ fn tool_whatif(
 
     let entity = server
         .storage
-        .get_entity_by_name(name, None)?
+        .get_entity_by_name(name, None).await?
         .ok_or_else(|| aivcs_core::error::AivcsError::EntityNotFound(name.to_string()))?;
 
     let analysis = WhatIfAnalysis::new(&server.storage);
     let parser = TypeScriptParser;
-    let result = analysis.analyze(&entity.id, source, &parser, transitive, max_depth)?;
+    let result = analysis.analyze(&entity.id, source, &parser, transitive, max_depth).await?;
 
     serde_json::to_value(&result)
         .map_err(|e| aivcs_core::error::AivcsError::ValidationFailed(e.to_string()))
 }
 
-fn tool_commit(
+async fn tool_commit(
     server: &McpServer,
     args: &Value,
 ) -> Result<Value, aivcs_core::error::AivcsError> {
@@ -557,7 +558,7 @@ fn tool_commit(
         chain_type: ChainType::Transaction,
         name: format!("{}: {}", adr_type_str, entity_name),
         author,
-    })?;
+    }).await?;
 
     // DEFINE
     let (_entity, _adr) = pipeline.define(
@@ -573,10 +574,10 @@ fn tool_commit(
             root_cause,
             file_path: file_path.clone(),
         },
-    )?;
+    ).await?;
 
     // SPECIFY
-    pipeline.specify(&mut ctx, SpecifyInput { test_proves })?;
+    pipeline.specify(&mut ctx, SpecifyInput { test_proves }).await?;
 
     // IMPLEMENT
     let entity = pipeline.implement(
@@ -587,10 +588,10 @@ fn tool_commit(
             skip_tests: true,
         },
         &parser,
-    )?;
+    ).await?;
 
     // COMMIT
-    let chain = pipeline.commit(&mut ctx)?;
+    let chain = pipeline.commit(&mut ctx).await?;
 
     Ok(serde_json::json!({
         "status": "committed",
@@ -602,7 +603,7 @@ fn tool_commit(
     }))
 }
 
-fn tool_patch(
+async fn tool_patch(
     server: &McpServer,
     args: &Value,
 ) -> Result<Value, aivcs_core::error::AivcsError> {
@@ -618,7 +619,7 @@ fn tool_patch(
         // Resume existing chain
         let chain = server
             .storage
-            .get_chain(cid)?
+            .get_chain(cid).await?
             .ok_or_else(|| aivcs_core::error::AivcsError::ChainNotFound(cid.to_string()))?;
         TransactionContext {
             chain,
@@ -628,7 +629,7 @@ fn tool_patch(
             original_entities: std::collections::HashMap::new(),
         }
     } else {
-        pipeline.begin_exploration(&format!("patch: {}", entity_name))?
+        pipeline.begin_exploration(&format!("patch: {}", entity_name)).await?
     };
 
     let entity = pipeline.exploration_implement(
@@ -638,7 +639,7 @@ fn tool_patch(
         source,
         file_path,
         &parser,
-    )?;
+    ).await?;
 
     Ok(serde_json::json!({
         "status": "patched",
@@ -649,7 +650,7 @@ fn tool_patch(
     }))
 }
 
-fn tool_abandon(
+async fn tool_abandon(
     server: &McpServer,
     args: &Value,
 ) -> Result<Value, aivcs_core::error::AivcsError> {
@@ -657,7 +658,7 @@ fn tool_abandon(
 
     let chain = server
         .storage
-        .get_chain(chain_id)?
+        .get_chain(chain_id).await?
         .ok_or_else(|| aivcs_core::error::AivcsError::ChainNotFound(chain_id.to_string()))?;
 
     let pipeline = CommitPipeline::new(&server.storage);
@@ -669,7 +670,7 @@ fn tool_abandon(
         original_entities: std::collections::HashMap::new(),
     };
 
-    pipeline.abandon(&mut ctx)?;
+    pipeline.abandon(&mut ctx).await?;
 
     Ok(serde_json::json!({
         "status": "abandoned",
@@ -677,7 +678,7 @@ fn tool_abandon(
     }))
 }
 
-fn tool_history(
+async fn tool_history(
     server: &McpServer,
     args: &Value,
 ) -> Result<Value, aivcs_core::error::AivcsError> {
@@ -686,10 +687,10 @@ fn tool_history(
 
     let entity = server
         .storage
-        .get_entity_by_name(name, None)?
+        .get_entity_by_name(name, None).await?
         .ok_or_else(|| aivcs_core::error::AivcsError::EntityNotFound(name.to_string()))?;
 
-    let mut snapshots = server.storage.get_entity_snapshots(&entity.id)?;
+    let mut snapshots = server.storage.get_entity_snapshots(&entity.id).await?;
     snapshots.truncate(limit);
 
     let items: Vec<Value> = snapshots
@@ -712,7 +713,7 @@ fn tool_history(
     }))
 }
 
-fn tool_render(
+async fn tool_render(
     server: &McpServer,
     args: &Value,
 ) -> Result<Value, aivcs_core::error::AivcsError> {
@@ -722,13 +723,13 @@ fn tool_render(
     let renderer = TypeScriptRenderer;
     let mgr = SnapshotManager::new(&server.storage, &server.project_root);
 
-    let existing = server.storage.get_file_snapshot(file_path)?;
+    let existing = server.storage.get_file_snapshot(file_path).await?;
     let preamble = existing.as_ref().and_then(|s| s.preamble.as_deref());
 
-    let snapshot = mgr.render_file(file_path, &renderer, preamble, &[])?;
+    let snapshot = mgr.render_file(file_path, &renderer, preamble, &[]).await?;
 
     if materialize {
-        mgr.materialize(file_path)?;
+        mgr.materialize(file_path).await?;
     }
 
     Ok(serde_json::json!({
@@ -739,7 +740,7 @@ fn tool_render(
     }))
 }
 
-fn tool_entity(
+async fn tool_entity(
     server: &McpServer,
     args: &Value,
 ) -> Result<Value, aivcs_core::error::AivcsError> {
@@ -763,12 +764,12 @@ fn tool_entity(
                 file_path,
                 version_ns: None,
                 intent,
-            })?;
+            }).await?;
 
             Ok(serde_json::json!({"action": "created", "entity": {"id": entity.id, "name": entity.name}}))
         }
         "update" => {
-            let entity = server.storage.get_entity_by_name(name, None)?
+            let entity = server.storage.get_entity_by_name(name, None).await?
                 .ok_or_else(|| aivcs_core::error::AivcsError::EntityNotFound(name.to_string()))?;
 
             let mut updates = EntityUpdate::default();
@@ -788,7 +789,7 @@ fn tool_entity(
                 }
             }
 
-            let updated = server.storage.update_entity(&entity.id, updates)?;
+            let updated = server.storage.update_entity(&entity.id, updates).await?;
 
             Ok(serde_json::json!({
                 "action": "updated",
@@ -802,34 +803,34 @@ fn tool_entity(
         }
         "rename" => {
             let new_name = args["newName"].as_str().unwrap_or("");
-            let entity = server.storage.get_entity_by_name(name, None)?
+            let entity = server.storage.get_entity_by_name(name, None).await?
                 .ok_or_else(|| aivcs_core::error::AivcsError::EntityNotFound(name.to_string()))?;
             server.storage.update_entity(&entity.id, EntityUpdate {
                 name: Some(new_name.to_string()),
                 ..Default::default()
-            })?;
+            }).await?;
             Ok(serde_json::json!({"action": "renamed", "from": name, "to": new_name}))
         }
         "deprecate" => {
-            let entity = server.storage.get_entity_by_name(name, None)?
+            let entity = server.storage.get_entity_by_name(name, None).await?
                 .ok_or_else(|| aivcs_core::error::AivcsError::EntityNotFound(name.to_string()))?;
             server.storage.update_entity(&entity.id, EntityUpdate {
                 state: Some(EntityState::Deprecated),
                 ..Default::default()
-            })?;
+            }).await?;
             Ok(serde_json::json!({"action": "deprecated", "name": name}))
         }
         "delete" => {
-            let entity = server.storage.get_entity_by_name(name, None)?
+            let entity = server.storage.get_entity_by_name(name, None).await?
                 .ok_or_else(|| aivcs_core::error::AivcsError::EntityNotFound(name.to_string()))?;
-            server.storage.delete_entity(&entity.id)?;
+            server.storage.delete_entity(&entity.id).await?;
             Ok(serde_json::json!({"action": "deleted", "name": name}))
         }
         _ => Err(aivcs_core::error::AivcsError::ValidationFailed(format!("unknown action: {}", action))),
     }
 }
 
-fn tool_relate(
+async fn tool_relate(
     server: &McpServer,
     args: &Value,
 ) -> Result<Value, aivcs_core::error::AivcsError> {
@@ -847,9 +848,9 @@ fn tool_relate(
             format!("invalid relationship type: {}", rel_type_str),
         ))?;
 
-    let from_entity = server.storage.get_entity_by_name(from_name, None)?
+    let from_entity = server.storage.get_entity_by_name(from_name, None).await?
         .ok_or_else(|| aivcs_core::error::AivcsError::EntityNotFound(from_name.to_string()))?;
-    let to_entity = server.storage.get_entity_by_name(to_name, None)?
+    let to_entity = server.storage.get_entity_by_name(to_name, None).await?
         .ok_or_else(|| aivcs_core::error::AivcsError::EntityNotFound(to_name.to_string()))?;
 
     match action {
@@ -860,7 +861,7 @@ fn tool_relate(
                 rel_type,
                 ordinal,
                 metadata,
-            })?;
+            }).await?;
             Ok(serde_json::json!({
                 "action": "created",
                 "from": from_name,
@@ -874,7 +875,7 @@ fn tool_relate(
                 &to_entity.id,
                 rel_type,
                 ordinal,
-            )?;
+            ).await?;
             Ok(serde_json::json!({
                 "action": "deleted",
                 "from": from_name,
@@ -889,27 +890,30 @@ fn tool_relate(
     }
 }
 
-fn tool_relationships(
+async fn tool_relationships(
     server: &McpServer,
     args: &Value,
 ) -> Result<Value, aivcs_core::error::AivcsError> {
     let name = args["name"].as_str().unwrap_or("");
     let direction = args["direction"].as_str().unwrap_or("both");
 
-    let entity = server.storage.get_entity_by_name(name, None)?
-        .or_else(|| server.storage.get_entity(name).ok().flatten())
-        .ok_or_else(|| aivcs_core::error::AivcsError::EntityNotFound(name.to_string()))?;
+    let entity = match server.storage.get_entity_by_name(name, None).await? {
+        Some(e) => Some(e),
+        None => server.storage.get_entity(name).await.ok().flatten(),
+    };
+
+    let entity = entity.ok_or_else(|| aivcs_core::error::AivcsError::EntityNotFound(name.to_string()))?;
 
     let mut result = serde_json::json!({"entity": entity.name});
 
     if direction == "from" || direction == "both" {
-        let from = server.storage.get_relationships_from(&entity.id)?;
+        let from = server.storage.get_relationships_from(&entity.id).await?;
         result["from"] = serde_json::to_value(&from)
             .map_err(|e| aivcs_core::error::AivcsError::ValidationFailed(e.to_string()))?;
     }
 
     if direction == "to" || direction == "both" {
-        let to = server.storage.get_relationships_to(&entity.id)?;
+        let to = server.storage.get_relationships_to(&entity.id).await?;
         result["to"] = serde_json::to_value(&to)
             .map_err(|e| aivcs_core::error::AivcsError::ValidationFailed(e.to_string()))?;
     }
@@ -1157,14 +1161,15 @@ aivcs_commit({
 // Main loop: stdio JSON-RPC
 // ================================================================
 
-fn main() {
+#[tokio::main]
+async fn main() {
     // Determine DB path from args or environment
     let db_path = std::env::args()
         .nth(1)
         .or_else(|| std::env::var("AIVCS_DB").ok())
         .unwrap_or_else(|| ".aivcs/aivcs.db".to_string());
 
-    let server = match McpServer::new(&db_path) {
+    let server = match McpServer::new(&db_path).await {
         Ok(s) => s,
         Err(e) => {
             eprintln!("Failed to initialize: {}", e);
@@ -1172,15 +1177,11 @@ fn main() {
         }
     };
 
-    let stdin = io::stdin();
-    let stdout = io::stdout();
+    let stdin = BufReader::new(tokio::io::stdin());
+    let mut stdout = tokio::io::stdout();
+    let mut lines = stdin.lines();
 
-    for line in stdin.lock().lines() {
-        let line = match line {
-            Ok(l) => l,
-            Err(_) => break,
-        };
-
+    while let Ok(Some(line)) = lines.next_line().await {
         if line.trim().is_empty() {
             continue;
         }
@@ -1198,20 +1199,26 @@ fn main() {
                         data: None,
                     }),
                 };
-                let _ = writeln!(stdout.lock(), "{}", serde_json::to_string(&resp).unwrap());
+                let output = serde_json::to_string(&resp).unwrap();
+                let _ = stdout.write_all(output.as_bytes()).await;
+                let _ = stdout.write_all(b"\n").await;
+                let _ = stdout.flush().await;
                 continue;
             }
         };
 
-        let response = handle_request(&server, &request);
+        let response = handle_request(&server, &request).await;
 
         if let Some(resp) = response {
-            let _ = writeln!(stdout.lock(), "{}", serde_json::to_string(&resp).unwrap());
+            let output = serde_json::to_string(&resp).unwrap();
+            let _ = stdout.write_all(output.as_bytes()).await;
+            let _ = stdout.write_all(b"\n").await;
+            let _ = stdout.flush().await;
         }
     }
 }
 
-fn handle_request(server: &McpServer, req: &JsonRpcRequest) -> Option<JsonRpcResponse> {
+async fn handle_request(server: &McpServer, req: &JsonRpcRequest) -> Option<JsonRpcResponse> {
     let id = req.id.clone().unwrap_or(Value::Null);
 
     match req.method.as_str() {
@@ -1252,7 +1259,7 @@ fn handle_request(server: &McpServer, req: &JsonRpcRequest) -> Option<JsonRpcRes
                 .unwrap_or(&Value::Null)
                 .clone();
 
-            let tool_result = handle_tool_call(server, tool_name, &arguments);
+            let tool_result = handle_tool_call(server, tool_name, &arguments).await;
 
             Some(JsonRpcResponse {
                 jsonrpc: "2.0".into(),

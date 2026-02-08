@@ -122,3 +122,33 @@ pub enum AivcsError {
 }
 
 pub type Result<T> = std::result::Result<T, AivcsError>;
+
+impl From<tokio_rusqlite::Error> for AivcsError {
+    fn from(err: tokio_rusqlite::Error) -> Self {
+        match err {
+            tokio_rusqlite::Error::Rusqlite(e) => AivcsError::Database(e),
+            tokio_rusqlite::Error::Other(e) => {
+                // Try to downcast back to AivcsError (used by conn.call closures)
+                match e.downcast::<AivcsError>() {
+                    Ok(aivcs_err) => *aivcs_err,
+                    Err(other) => AivcsError::PostgresDatabase(other.to_string()),
+                }
+            }
+            tokio_rusqlite::Error::ConnectionClosed => {
+                AivcsError::PostgresDatabase("SQLite connection closed".to_string())
+            }
+            tokio_rusqlite::Error::Close((_, e)) => AivcsError::Database(e),
+            _ => AivcsError::PostgresDatabase("unknown async database error".to_string()),
+        }
+    }
+}
+
+/// Convert AivcsError to tokio_rusqlite::Error for use inside conn.call closures.
+impl From<AivcsError> for tokio_rusqlite::Error {
+    fn from(err: AivcsError) -> Self {
+        match err {
+            AivcsError::Database(e) => tokio_rusqlite::Error::Rusqlite(e),
+            other => tokio_rusqlite::Error::Other(Box::new(other)),
+        }
+    }
+}

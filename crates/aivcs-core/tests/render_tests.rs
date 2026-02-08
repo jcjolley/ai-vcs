@@ -1,12 +1,12 @@
 use aivcs_core::model::*;
 use aivcs_core::render::*;
-use aivcs_core::storage::SqliteStorage;
+use aivcs_core::storage::{SqliteStorage, Storage};
 
-fn setup() -> SqliteStorage {
-    SqliteStorage::open_in_memory().unwrap()
+async fn setup() -> SqliteStorage {
+    SqliteStorage::open_in_memory().await.unwrap()
 }
 
-fn create_entity_with_source(
+async fn create_entity_with_source(
     db: &SqliteStorage,
     name: &str,
     source: &str,
@@ -22,6 +22,7 @@ fn create_entity_with_source(
             version_ns: None,
             intent: None,
         })
+        .await
         .unwrap();
     // Transition to IMPLEMENTED
     db.update_entity(
@@ -31,6 +32,7 @@ fn create_entity_with_source(
             ..Default::default()
         },
     )
+    .await
     .unwrap()
 }
 
@@ -38,8 +40,8 @@ fn create_entity_with_source(
 // TypeScript Renderer
 // ================================================================
 
-#[test]
-fn test_typescript_render_single_entity() {
+#[tokio::test]
+async fn test_typescript_render_single_entity() {
     let renderer = TypeScriptRenderer;
     let entity = Entity {
         id: "ent_1".into(),
@@ -62,8 +64,8 @@ fn test_typescript_render_single_entity() {
     assert!(content.ends_with('\n'));
 }
 
-#[test]
-fn test_typescript_render_full_file() {
+#[tokio::test]
+async fn test_typescript_render_full_file() {
     let renderer = TypeScriptRenderer;
 
     let login = Entity {
@@ -134,9 +136,9 @@ fn test_typescript_render_full_file() {
 // Snapshot Manager
 // ================================================================
 
-#[test]
-fn test_render_file_creates_snapshot() {
-    let db = setup();
+#[tokio::test]
+async fn test_render_file_creates_snapshot() {
+    let db = setup().await;
     let renderer = TypeScriptRenderer;
 
     create_entity_with_source(
@@ -144,13 +146,15 @@ fn test_render_file_creates_snapshot() {
         "auth.login",
         "export function login(): void {}",
         "src/auth.ts",
-    );
+    )
+    .await;
 
     let tmp = tempfile::tempdir().unwrap();
     let mgr = SnapshotManager::new(&db, tmp.path());
 
     let snapshot = mgr
         .render_file("src/auth.ts", &renderer, None, &[])
+        .await
         .unwrap();
 
     assert_eq!(snapshot.file_path, "src/auth.ts");
@@ -160,13 +164,13 @@ fn test_render_file_creates_snapshot() {
     assert!(snapshot.generated);
 
     // Verify stored in DB
-    let stored = db.get_file_snapshot("src/auth.ts").unwrap().unwrap();
+    let stored = db.get_file_snapshot("src/auth.ts").await.unwrap().unwrap();
     assert_eq!(stored.hash, snapshot.hash);
 }
 
-#[test]
-fn test_materialize_writes_to_disk() {
-    let db = setup();
+#[tokio::test]
+async fn test_materialize_writes_to_disk() {
+    let db = setup().await;
     let renderer = TypeScriptRenderer;
 
     create_entity_with_source(
@@ -174,34 +178,36 @@ fn test_materialize_writes_to_disk() {
         "auth.login",
         "export function login(): void {}",
         "src/auth.ts",
-    );
+    )
+    .await;
 
     let tmp = tempfile::tempdir().unwrap();
     let mgr = SnapshotManager::new(&db, tmp.path());
 
     // Render (snapshot only)
     mgr.render_file("src/auth.ts", &renderer, None, &[])
+        .await
         .unwrap();
 
     // File should not exist yet
     assert!(!tmp.path().join("src/auth.ts").exists());
 
     // Materialize
-    mgr.materialize("src/auth.ts").unwrap();
+    mgr.materialize("src/auth.ts").await.unwrap();
 
     // File should exist now
     let content = std::fs::read_to_string(tmp.path().join("src/auth.ts")).unwrap();
     assert!(content.contains("export function login"));
 
     // State should be updated
-    let snapshot = db.get_file_snapshot("src/auth.ts").unwrap().unwrap();
+    let snapshot = db.get_file_snapshot("src/auth.ts").await.unwrap().unwrap();
     assert_eq!(snapshot.state, FileState::Materialized);
     assert!(snapshot.materialized_at.is_some());
 }
 
-#[test]
-fn test_materialize_creates_directories() {
-    let db = setup();
+#[tokio::test]
+async fn test_materialize_creates_directories() {
+    let db = setup().await;
     let renderer = TypeScriptRenderer;
 
     create_entity_with_source(
@@ -209,14 +215,16 @@ fn test_materialize_creates_directories() {
         "deep.nested.func",
         "export function func(): void {}",
         "src/deep/nested/module.ts",
-    );
+    )
+    .await;
 
     let tmp = tempfile::tempdir().unwrap();
     let mgr = SnapshotManager::new(&db, tmp.path());
 
     mgr.render_file("src/deep/nested/module.ts", &renderer, None, &[])
+        .await
         .unwrap();
-    mgr.materialize("src/deep/nested/module.ts").unwrap();
+    mgr.materialize("src/deep/nested/module.ts").await.unwrap();
 
     assert!(tmp.path().join("src/deep/nested/module.ts").exists());
 }
@@ -225,9 +233,9 @@ fn test_materialize_creates_directories() {
 // Drift Detection
 // ================================================================
 
-#[test]
-fn test_drift_clean() {
-    let db = setup();
+#[tokio::test]
+async fn test_drift_clean() {
+    let db = setup().await;
     let renderer = TypeScriptRenderer;
 
     create_entity_with_source(
@@ -235,22 +243,24 @@ fn test_drift_clean() {
         "auth.login",
         "export function login(): void {}",
         "src/auth.ts",
-    );
+    )
+    .await;
 
     let tmp = tempfile::tempdir().unwrap();
     let mgr = SnapshotManager::new(&db, tmp.path());
 
     mgr.render_file("src/auth.ts", &renderer, None, &[])
+        .await
         .unwrap();
-    mgr.materialize("src/auth.ts").unwrap();
+    mgr.materialize("src/auth.ts").await.unwrap();
 
-    let drift = mgr.check_drift("src/auth.ts").unwrap();
+    let drift = mgr.check_drift("src/auth.ts").await.unwrap();
     assert_eq!(drift.status, DriftStatus::Clean);
 }
 
-#[test]
-fn test_drift_detected() {
-    let db = setup();
+#[tokio::test]
+async fn test_drift_detected() {
+    let db = setup().await;
     let renderer = TypeScriptRenderer;
 
     create_entity_with_source(
@@ -258,14 +268,16 @@ fn test_drift_detected() {
         "auth.login",
         "export function login(): void {}",
         "src/auth.ts",
-    );
+    )
+    .await;
 
     let tmp = tempfile::tempdir().unwrap();
     let mgr = SnapshotManager::new(&db, tmp.path());
 
     mgr.render_file("src/auth.ts", &renderer, None, &[])
+        .await
         .unwrap();
-    mgr.materialize("src/auth.ts").unwrap();
+    mgr.materialize("src/auth.ts").await.unwrap();
 
     // Modify file externally
     std::fs::write(
@@ -274,18 +286,18 @@ fn test_drift_detected() {
     )
     .unwrap();
 
-    let drift = mgr.check_drift("src/auth.ts").unwrap();
+    let drift = mgr.check_drift("src/auth.ts").await.unwrap();
     assert_eq!(drift.status, DriftStatus::Drifted);
     assert_ne!(drift.snapshot_hash, drift.disk_hash.unwrap());
 
     // DB should be updated
-    let snapshot = db.get_file_snapshot("src/auth.ts").unwrap().unwrap();
+    let snapshot = db.get_file_snapshot("src/auth.ts").await.unwrap().unwrap();
     assert_eq!(snapshot.state, FileState::Drifted);
 }
 
-#[test]
-fn test_drift_missing_file() {
-    let db = setup();
+#[tokio::test]
+async fn test_drift_missing_file() {
+    let db = setup().await;
     let renderer = TypeScriptRenderer;
 
     create_entity_with_source(
@@ -293,25 +305,27 @@ fn test_drift_missing_file() {
         "auth.login",
         "export function login(): void {}",
         "src/auth.ts",
-    );
+    )
+    .await;
 
     let tmp = tempfile::tempdir().unwrap();
     let mgr = SnapshotManager::new(&db, tmp.path());
 
     mgr.render_file("src/auth.ts", &renderer, None, &[])
+        .await
         .unwrap();
-    mgr.materialize("src/auth.ts").unwrap();
+    mgr.materialize("src/auth.ts").await.unwrap();
 
     // Delete the file
     std::fs::remove_file(tmp.path().join("src/auth.ts")).unwrap();
 
-    let drift = mgr.check_drift("src/auth.ts").unwrap();
+    let drift = mgr.check_drift("src/auth.ts").await.unwrap();
     assert_eq!(drift.status, DriftStatus::Missing);
 }
 
-#[test]
-fn test_drift_untracked_file() {
-    let db = setup();
+#[tokio::test]
+async fn test_drift_untracked_file() {
+    let db = setup().await;
     let tmp = tempfile::tempdir().unwrap();
     let mgr = SnapshotManager::new(&db, tmp.path());
 
@@ -319,13 +333,13 @@ fn test_drift_untracked_file() {
     std::fs::create_dir_all(tmp.path().join("src")).unwrap();
     std::fs::write(tmp.path().join("src/untracked.ts"), "// hello").unwrap();
 
-    let drift = mgr.check_drift("src/untracked.ts").unwrap();
+    let drift = mgr.check_drift("src/untracked.ts").await.unwrap();
     assert_eq!(drift.status, DriftStatus::Untracked);
 }
 
-#[test]
-fn test_materialize_all() {
-    let db = setup();
+#[tokio::test]
+async fn test_materialize_all() {
+    let db = setup().await;
     let renderer = TypeScriptRenderer;
 
     create_entity_with_source(
@@ -333,23 +347,27 @@ fn test_materialize_all() {
         "auth.login",
         "export function login(): void {}",
         "src/auth.ts",
-    );
+    )
+    .await;
     create_entity_with_source(
         &db,
         "math.add",
         "export function add(a: number, b: number): number { return a + b; }",
         "src/math.ts",
-    );
+    )
+    .await;
 
     let tmp = tempfile::tempdir().unwrap();
     let mgr = SnapshotManager::new(&db, tmp.path());
 
     mgr.render_file("src/auth.ts", &renderer, None, &[])
+        .await
         .unwrap();
     mgr.render_file("src/math.ts", &renderer, None, &[])
+        .await
         .unwrap();
 
-    let materialized = mgr.materialize_all().unwrap();
+    let materialized = mgr.materialize_all().await.unwrap();
     assert_eq!(materialized.len(), 2);
     assert!(tmp.path().join("src/auth.ts").exists());
     assert!(tmp.path().join("src/math.ts").exists());
@@ -359,64 +377,71 @@ fn test_materialize_all() {
 // File Snapshot Storage
 // ================================================================
 
-#[test]
-fn test_list_file_snapshots_by_state() {
-    let db = setup();
+#[tokio::test]
+async fn test_list_file_snapshots_by_state() {
+    let db = setup().await;
     let renderer = TypeScriptRenderer;
 
-    create_entity_with_source(&db, "a.func", "function a() {}", "src/a.ts");
-    create_entity_with_source(&db, "b.func", "function b() {}", "src/b.ts");
+    create_entity_with_source(&db, "a.func", "function a() {}", "src/a.ts").await;
+    create_entity_with_source(&db, "b.func", "function b() {}", "src/b.ts").await;
 
     let tmp = tempfile::tempdir().unwrap();
     let mgr = SnapshotManager::new(&db, tmp.path());
 
-    mgr.render_file("src/a.ts", &renderer, None, &[]).unwrap();
-    mgr.render_file("src/b.ts", &renderer, None, &[]).unwrap();
+    mgr.render_file("src/a.ts", &renderer, None, &[])
+        .await
+        .unwrap();
+    mgr.render_file("src/b.ts", &renderer, None, &[])
+        .await
+        .unwrap();
 
     // Both should be snapshot_only
     let snapshots = db
         .list_file_snapshots(Some(FileState::SnapshotOnly))
+        .await
         .unwrap();
     assert_eq!(snapshots.len(), 2);
 
     // Materialize one
-    mgr.materialize("src/a.ts").unwrap();
+    mgr.materialize("src/a.ts").await.unwrap();
 
     let snapshot_only = db
         .list_file_snapshots(Some(FileState::SnapshotOnly))
+        .await
         .unwrap();
     assert_eq!(snapshot_only.len(), 1);
 
     let materialized = db
         .list_file_snapshots(Some(FileState::Materialized))
+        .await
         .unwrap();
     assert_eq!(materialized.len(), 1);
 }
 
-#[test]
-fn test_get_entities_for_file() {
-    let db = setup();
+#[tokio::test]
+async fn test_get_entities_for_file() {
+    let db = setup().await;
 
-    create_entity_with_source(&db, "auth.login", "function login() {}", "src/auth.ts");
-    create_entity_with_source(&db, "auth.logout", "function logout() {}", "src/auth.ts");
-    create_entity_with_source(&db, "math.add", "function add() {}", "src/math.ts");
+    create_entity_with_source(&db, "auth.login", "function login() {}", "src/auth.ts").await;
+    create_entity_with_source(&db, "auth.logout", "function logout() {}", "src/auth.ts").await;
+    create_entity_with_source(&db, "math.add", "function add() {}", "src/math.ts").await;
 
-    let auth_entities = db.get_entities_for_file("src/auth.ts").unwrap();
+    let auth_entities = db.get_entities_for_file("src/auth.ts").await.unwrap();
     assert_eq!(auth_entities.len(), 2);
 
-    let math_entities = db.get_entities_for_file("src/math.ts").unwrap();
+    let math_entities = db.get_entities_for_file("src/math.ts").await.unwrap();
     assert_eq!(math_entities.len(), 1);
 }
 
-#[test]
-fn test_get_entity_file_paths() {
-    let db = setup();
+#[tokio::test]
+async fn test_get_entity_file_paths() {
+    let db = setup().await;
 
-    create_entity_with_source(&db, "a", "function a() {}", "src/a.ts");
-    create_entity_with_source(&db, "b", "function b() {}", "src/b.ts");
-    create_entity_with_source(&db, "c", "function c() {}", "src/a.ts"); // same file as a
+    create_entity_with_source(&db, "a", "function a() {}", "src/a.ts").await;
+    create_entity_with_source(&db, "b", "function b() {}", "src/b.ts").await;
+    create_entity_with_source(&db, "c", "function c() {}", "src/a.ts").await; // same file as a
 
-    let paths = db.get_entity_file_paths().unwrap();
+    let paths = db.get_entity_file_paths().await.unwrap();
     assert_eq!(paths.len(), 2);
     assert!(paths.contains(&"src/a.ts".to_string()));
     assert!(paths.contains(&"src/b.ts".to_string()));

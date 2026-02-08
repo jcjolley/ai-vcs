@@ -10,8 +10,13 @@ description = "Core library for AI-VCS: entity-first version control"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
-# SQLite
+# SQLite (async)
 rusqlite = { version = "0.31", features = ["bundled"] }
+tokio-rusqlite = "0.5"
+
+# Async
+async-trait = "0.1"
+tokio = { version = "1", features = ["rt", "fs"] }
 
 # IDs
 ulid = "1"
@@ -45,15 +50,16 @@ tokenizers = { version = "0.20", optional = true }
 ndarray = { version = "0.16", optional = true }
 
 # PostgreSQL (optional — for collaborative multi-agent storage)
-postgres = { version = "0.19", optional = true }
-r2d2 = { version = "0.8", optional = true }
-r2d2_postgres = { version = "0.18", optional = true }
+tokio-postgres = { version = "0.7", optional = true }
+deadpool-postgres = { version = "0.14", optional = true }
+deadpool = { version = "0.12", optional = true, features = ["managed"] }
 pgvector = { version = "0.4", optional = true, features = ["postgres"] }
 
 [features]
 default = []
 onnx = ["dep:ort", "dep:tokenizers", "dep:ndarray"]
-postgresql = ["dep:postgres", "dep:r2d2", "dep:r2d2_postgres", "dep:pgvector"]
+postgresql = ["dep:tokio-postgres", "dep:deadpool-postgres", "dep:deadpool", "dep:pgvector"]
 
 [dev-dependencies]
 tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

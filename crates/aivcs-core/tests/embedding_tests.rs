@@ -1,12 +1,12 @@
 use aivcs_core::embedding::*;
 use aivcs_core::model::*;
-use aivcs_core::storage::SqliteStorage;
+use aivcs_core::storage::{SqliteStorage, Storage};
 
-fn setup() -> SqliteStorage {
-    SqliteStorage::open_in_memory().unwrap()
+async fn setup() -> SqliteStorage {
+    SqliteStorage::open_in_memory().await.unwrap()
 }
 
-fn create_entity(db: &SqliteStorage, name: &str, source: Option<&str>) -> Entity {
+async fn create_entity(db: &SqliteStorage, name: &str, source: Option<&str>) -> Entity {
     db.create_entity(EntityInput {
         name: name.into(),
         kind: EntityKind::Function,
@@ -16,6 +16,7 @@ fn create_entity(db: &SqliteStorage, name: &str, source: Option<&str>) -> Entity
         version_ns: None,
         intent: None,
     })
+    .await
     .unwrap()
 }
 
@@ -23,8 +24,8 @@ fn create_entity(db: &SqliteStorage, name: &str, source: Option<&str>) -> Entity
 // Embedding Text Construction
 // ================================================================
 
-#[test]
-fn test_embedding_text_with_source() {
+#[tokio::test]
+async fn test_embedding_text_with_source() {
     let entity = Entity {
         id: "ent_1".into(),
         name: "auth.login".into(),
@@ -46,8 +47,8 @@ fn test_embedding_text_with_source() {
     assert!(text.contains("function login(email: string)"));
 }
 
-#[test]
-fn test_embedding_text_with_adr() {
+#[tokio::test]
+async fn test_embedding_text_with_adr() {
     let entity = Entity {
         id: "ent_1".into(),
         name: "auth.login".into(),
@@ -89,85 +90,85 @@ fn test_embedding_text_with_adr() {
 // Embedding Storage
 // ================================================================
 
-#[test]
-fn test_store_and_retrieve_embedding() {
-    let db = setup();
-    let entity = create_entity(&db, "test.func", Some("function test() {}"));
+#[tokio::test]
+async fn test_store_and_retrieve_embedding() {
+    let db = setup().await;
+    let entity = create_entity(&db, "test.func", Some("function test() {}")).await;
 
     let embedding = vec![0.1, 0.2, 0.3, 0.4, 0.5];
-    db.upsert_embedding(&entity.id, &embedding).unwrap();
+    db.upsert_embedding(&entity.id, &embedding).await.unwrap();
 
-    let retrieved = db.get_embedding(&entity.id).unwrap().unwrap();
+    let retrieved = db.get_embedding(&entity.id).await.unwrap().unwrap();
     assert_eq!(retrieved.len(), 5);
     assert!((retrieved[0] - 0.1).abs() < 1e-6);
     assert!((retrieved[4] - 0.5).abs() < 1e-6);
 }
 
-#[test]
-fn test_upsert_embedding_overwrites() {
-    let db = setup();
-    let entity = create_entity(&db, "test.func", None);
+#[tokio::test]
+async fn test_upsert_embedding_overwrites() {
+    let db = setup().await;
+    let entity = create_entity(&db, "test.func", None).await;
 
-    db.upsert_embedding(&entity.id, &[1.0, 2.0, 3.0]).unwrap();
-    db.upsert_embedding(&entity.id, &[4.0, 5.0, 6.0]).unwrap();
+    db.upsert_embedding(&entity.id, &[1.0, 2.0, 3.0]).await.unwrap();
+    db.upsert_embedding(&entity.id, &[4.0, 5.0, 6.0]).await.unwrap();
 
-    let retrieved = db.get_embedding(&entity.id).unwrap().unwrap();
+    let retrieved = db.get_embedding(&entity.id).await.unwrap().unwrap();
     assert!((retrieved[0] - 4.0).abs() < 1e-6);
 }
 
-#[test]
-fn test_delete_embedding() {
-    let db = setup();
-    let entity = create_entity(&db, "test.func", None);
+#[tokio::test]
+async fn test_delete_embedding() {
+    let db = setup().await;
+    let entity = create_entity(&db, "test.func", None).await;
 
-    db.upsert_embedding(&entity.id, &[1.0, 2.0]).unwrap();
-    assert!(db.get_embedding(&entity.id).unwrap().is_some());
+    db.upsert_embedding(&entity.id, &[1.0, 2.0]).await.unwrap();
+    assert!(db.get_embedding(&entity.id).await.unwrap().is_some());
 
-    db.delete_embedding(&entity.id).unwrap();
-    assert!(db.get_embedding(&entity.id).unwrap().is_none());
+    db.delete_embedding(&entity.id).await.unwrap();
+    assert!(db.get_embedding(&entity.id).await.unwrap().is_none());
 }
 
-#[test]
-fn test_count_embeddings() {
-    let db = setup();
-    let e1 = create_entity(&db, "a.func", None);
-    let e2 = create_entity(&db, "b.func", None);
+#[tokio::test]
+async fn test_count_embeddings() {
+    let db = setup().await;
+    let e1 = create_entity(&db, "a.func", None).await;
+    let e2 = create_entity(&db, "b.func", None).await;
 
-    assert_eq!(db.count_embeddings().unwrap(), 0);
+    assert_eq!(db.count_embeddings().await.unwrap(), 0);
 
-    db.upsert_embedding(&e1.id, &[1.0]).unwrap();
-    assert_eq!(db.count_embeddings().unwrap(), 1);
+    db.upsert_embedding(&e1.id, &[1.0]).await.unwrap();
+    assert_eq!(db.count_embeddings().await.unwrap(), 1);
 
-    db.upsert_embedding(&e2.id, &[2.0]).unwrap();
-    assert_eq!(db.count_embeddings().unwrap(), 2);
+    db.upsert_embedding(&e2.id, &[2.0]).await.unwrap();
+    assert_eq!(db.count_embeddings().await.unwrap(), 2);
 }
 
 // ================================================================
 // Semantic Search (with MockEmbedding)
 // ================================================================
 
-#[test]
-fn test_semantic_search_returns_results() {
-    let db = setup();
+#[tokio::test]
+async fn test_semantic_search_returns_results() {
+    let db = setup().await;
     let backend = MockEmbedding::new(32);
     let search = SemanticSearch::new(&db, &backend);
 
     // Create entities with different topics
-    let login = create_entity(&db, "auth.login", Some("function login(email: string): User {}"));
-    let logout = create_entity(&db, "auth.logout", Some("function logout(): void {}"));
-    let add = create_entity(&db, "math.add", Some("function add(a: number, b: number): number {}"));
+    let login = create_entity(&db, "auth.login", Some("function login(email: string): User {}")).await;
+    let logout = create_entity(&db, "auth.logout", Some("function logout(): void {}")).await;
+    let add = create_entity(&db, "math.add", Some("function add(a: number, b: number): number {}")).await;
 
     // Store embeddings
     let login_text = build_embedding_text(&login, None);
     let logout_text = build_embedding_text(&logout, None);
     let add_text = build_embedding_text(&add, None);
 
-    search.store_embedding(&login.id, &login_text).unwrap();
-    search.store_embedding(&logout.id, &logout_text).unwrap();
-    search.store_embedding(&add.id, &add_text).unwrap();
+    search.store_embedding(&login.id, &login_text).await.unwrap();
+    search.store_embedding(&logout.id, &logout_text).await.unwrap();
+    search.store_embedding(&add.id, &add_text).await.unwrap();
 
     // Search for auth-related entities
-    let results = search.search("authentication login", 10).unwrap();
+    let results = search.search("authentication login", 10).await.unwrap();
 
     assert!(!results.is_empty());
     assert!(results.len() <= 3);
@@ -178,43 +179,43 @@ fn test_semantic_search_returns_results() {
     }
 }
 
-#[test]
-fn test_semantic_search_limit() {
-    let db = setup();
+#[tokio::test]
+async fn test_semantic_search_limit() {
+    let db = setup().await;
     let backend = MockEmbedding::new(32);
     let search = SemanticSearch::new(&db, &backend);
 
     // Create many entities
     for i in 0..10 {
         let name = format!("entity_{}", i);
-        let e = create_entity(&db, &name, Some(&format!("function e{}() {{}}", i)));
+        let e = create_entity(&db, &name, Some(&format!("function e{}() {{}}", i))).await;
         let text = build_embedding_text(&e, None);
-        search.store_embedding(&e.id, &text).unwrap();
+        search.store_embedding(&e.id, &text).await.unwrap();
     }
 
-    let results = search.search("entity", 3).unwrap();
+    let results = search.search("entity", 3).await.unwrap();
     assert_eq!(results.len(), 3);
 }
 
-#[test]
-fn test_semantic_search_empty_database() {
-    let db = setup();
+#[tokio::test]
+async fn test_semantic_search_empty_database() {
+    let db = setup().await;
     let backend = MockEmbedding::new(32);
     let search = SemanticSearch::new(&db, &backend);
 
-    let results = search.search("anything", 10).unwrap();
+    let results = search.search("anything", 10).await.unwrap();
     assert!(results.is_empty());
 }
 
-#[test]
-fn test_semantic_search_dimension_mismatch() {
-    let db = setup();
+#[tokio::test]
+async fn test_semantic_search_dimension_mismatch() {
+    let db = setup().await;
     let backend = MockEmbedding::new(32);
     let search = SemanticSearch::new(&db, &backend);
 
     // Try searching with wrong dimension
     let bad_vec = vec![1.0; 64]; // 64 != 32
-    let err = search.search_by_vector(&bad_vec, 10).unwrap_err();
+    let err = search.search_by_vector(&bad_vec, 10).await.unwrap_err();
 
     match err {
         aivcs_core::error::AivcsError::EmbeddingDimension { expected, got } => {
@@ -229,15 +230,15 @@ fn test_semantic_search_dimension_mismatch() {
 // Batch Operations
 // ================================================================
 
-#[test]
-fn test_store_embeddings_batch() {
-    let db = setup();
+#[tokio::test]
+async fn test_store_embeddings_batch() {
+    let db = setup().await;
     let backend = MockEmbedding::new(32);
     let search = SemanticSearch::new(&db, &backend);
 
-    let e1 = create_entity(&db, "a.func", Some("function a() {}"));
-    let e2 = create_entity(&db, "b.func", Some("function b() {}"));
-    let e3 = create_entity(&db, "c.func", Some("function c() {}"));
+    let e1 = create_entity(&db, "a.func", Some("function a() {}")).await;
+    let e2 = create_entity(&db, "b.func", Some("function b() {}")).await;
+    let e3 = create_entity(&db, "c.func", Some("function c() {}")).await;
 
     let t1 = build_embedding_text(&e1, None);
     let t2 = build_embedding_text(&e2, None);
@@ -249,17 +250,18 @@ fn test_store_embeddings_batch() {
             (&e2.id, &t2),
             (&e3.id, &t3),
         ])
+        .await
         .unwrap();
 
-    assert_eq!(db.count_embeddings().unwrap(), 3);
+    assert_eq!(db.count_embeddings().await.unwrap(), 3);
 }
 
 // ================================================================
 // Mock Embedding Properties
 // ================================================================
 
-#[test]
-fn test_mock_embedding_deterministic() {
+#[tokio::test]
+async fn test_mock_embedding_deterministic() {
     let backend = MockEmbedding::new(64);
 
     let v1 = backend.generate("hello world").unwrap();
@@ -268,8 +270,8 @@ fn test_mock_embedding_deterministic() {
     assert_eq!(v1, v2); // Same input → same output
 }
 
-#[test]
-fn test_mock_embedding_normalized() {
+#[tokio::test]
+async fn test_mock_embedding_normalized() {
     let backend = MockEmbedding::new(64);
 
     let v = backend.generate("test text").unwrap();
@@ -278,8 +280,8 @@ fn test_mock_embedding_normalized() {
     assert!((norm - 1.0).abs() < 1e-5); // Should be unit vector
 }
 
-#[test]
-fn test_mock_embedding_dimension() {
+#[tokio::test]
+async fn test_mock_embedding_dimension() {
     let backend = MockEmbedding::new(384);
     assert_eq!(backend.dimension(), 384);
 

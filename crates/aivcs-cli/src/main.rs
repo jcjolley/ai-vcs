@@ -96,7 +96,8 @@ enum Commands {
     },
 }
 
-fn main() -> Result<()> {
+#[tokio::main]
+async fn main() -> Result<()> {
     let cli = Cli::parse();
 
     let root = cli.root.unwrap_or_else(|| {
@@ -104,33 +105,33 @@ fn main() -> Result<()> {
     });
 
     match cli.command {
-        Commands::Init { name, backend, pg_url } => cmd_init(&root, name.as_deref(), &backend, pg_url.as_deref(), cli.json),
+        Commands::Init { name, backend, pg_url } => cmd_init(&root, name.as_deref(), &backend, pg_url.as_deref(), cli.json).await,
         Commands::Get {
             name,
             source,
             relationships,
-        } => cmd_get(&root, &name, source, relationships, cli.json),
-        Commands::List { kind, state } => cmd_list(&root, kind.as_deref(), state.as_deref(), cli.json),
-        Commands::Status => cmd_status(&root, cli.json),
-        Commands::Render { file, materialize } => cmd_render(&root, &file, materialize, cli.json),
-        Commands::Drift => cmd_drift(&root, cli.json),
+        } => cmd_get(&root, &name, source, relationships, cli.json).await,
+        Commands::List { kind, state } => cmd_list(&root, kind.as_deref(), state.as_deref(), cli.json).await,
+        Commands::Status => cmd_status(&root, cli.json).await,
+        Commands::Render { file, materialize } => cmd_render(&root, &file, materialize, cli.json).await,
+        Commands::Drift => cmd_drift(&root, cli.json).await,
         Commands::Ingest { file, lang, force, recursive } => {
             if recursive {
-                cmd_ingest_recursive(&root, force, cli.json)
+                cmd_ingest_recursive(&root, force, cli.json).await
             } else {
                 let file = file.unwrap_or_else(|| {
                     eprintln!("Error: <FILE> is required unless --recursive is specified");
                     std::process::exit(1);
                 });
                 let lang = lang.unwrap_or_else(|| "typescript".to_string());
-                cmd_ingest(&root, &file, &lang, force, cli.json)
+                cmd_ingest(&root, &file, &lang, force, cli.json).await
             }
         }
-        Commands::History { name } => cmd_history(&root, &name, cli.json),
+        Commands::History { name } => cmd_history(&root, &name, cli.json).await,
     }
 }
 
-fn open_db(root: &Path) -> Result<Box<dyn Storage>> {
+async fn open_db(root: &Path) -> Result<Box<dyn Storage>> {
     // Try to load config
     let config = aivcs_core::config::AivcsConfig::load(root);
 
@@ -148,6 +149,7 @@ fn open_db(root: &Path) -> Result<Box<dyn Storage>> {
                     &connection,
                     &cfg.storage.schema,
                 )
+                .await
                 .context("failed to connect to PostgreSQL")?;
                 Ok(Box::new(storage))
             }
@@ -165,7 +167,7 @@ fn open_db(root: &Path) -> Result<Box<dyn Storage>> {
                     "not an AI-VCS project (no .aivcs/aivcs.db). Run `aivcs init` first."
                 );
             }
-            let storage = SqliteStorage::open(&db_path).context("failed to open database")?;
+            let storage = SqliteStorage::open(&db_path).await.context("failed to open database")?;
             Ok(Box::new(storage))
         }
     }
@@ -175,7 +177,7 @@ fn open_db(root: &Path) -> Result<Box<dyn Storage>> {
 // Commands
 // ================================================================
 
-fn cmd_init(root: &Path, name: Option<&str>, backend: &str, pg_url: Option<&str>, json: bool) -> Result<()> {
+async fn cmd_init(root: &Path, name: Option<&str>, backend: &str, pg_url: Option<&str>, json: bool) -> Result<()> {
     let aivcs_dir = root.join(".aivcs");
     std::fs::create_dir_all(&aivcs_dir)?;
 
@@ -206,6 +208,7 @@ fn cmd_init(root: &Path, name: Option<&str>, backend: &str, pg_url: Option<&str>
         #[cfg(feature = "postgresql")]
         {
             let storage = aivcs_core::storage::PostgresStorage::connect(pg_url.unwrap())
+                .await
                 .context("failed to connect to PostgreSQL")?;
             Box::new(storage)
         }
@@ -215,7 +218,7 @@ fn cmd_init(root: &Path, name: Option<&str>, backend: &str, pg_url: Option<&str>
         }
     } else {
         let db_path = aivcs_dir.join("aivcs.db");
-        let storage = SqliteStorage::open(&db_path)?;
+        let storage = SqliteStorage::open(&db_path).await?;
         Box::new(storage)
     };
 
@@ -232,7 +235,7 @@ fn cmd_init(root: &Path, name: Option<&str>, backend: &str, pg_url: Option<&str>
             defined_by: None,
             package: None,
             version: None,
-        });
+        }).await;
     }
 
     // Seed primitive types for Rust
@@ -250,7 +253,7 @@ fn cmd_init(root: &Path, name: Option<&str>, backend: &str, pg_url: Option<&str>
             defined_by: None,
             package: None,
             version: None,
-        });
+        }).await;
     }
 
     // Write config
@@ -328,13 +331,14 @@ dimension = 384
     Ok(())
 }
 
-fn cmd_get(root: &Path, name: &str, include_source: bool, include_rels: bool, json: bool) -> Result<()> {
-    let db = open_db(root)?;
+async fn cmd_get(root: &Path, name: &str, include_source: bool, include_rels: bool, json: bool) -> Result<()> {
+    let db = open_db(root).await?;
 
     // Try by name first, then by ID
-    let entity = db
-        .get_entity_by_name(name, None)?
-        .or_else(|| db.get_entity(name).ok().flatten());
+    let entity = match db.get_entity_by_name(name, None).await? {
+        Some(e) => Some(e),
+        None => db.get_entity(name).await.ok().flatten(),
+    };
 
     let Some(entity) = entity else {
         if json {
@@ -359,8 +363,8 @@ fn cmd_get(root: &Path, name: &str, include_source: bool, include_rels: bool, js
         }
 
         if include_rels {
-            let from = db.get_relationships_from(&entity.id)?;
-            let to = db.get_relationships_to(&entity.id)?;
+            let from = db.get_relationships_from(&entity.id).await?;
+            let to = db.get_relationships_to(&entity.id).await?;
             obj["relationships_from"] = serde_json::to_value(&from)?;
             obj["relationships_to"] = serde_json::to_value(&to)?;
         }
@@ -380,8 +384,8 @@ fn cmd_get(root: &Path, name: &str, include_source: bool, include_rels: bool, js
             }
         }
         if include_rels {
-            let from = db.get_relationships_from(&entity.id)?;
-            let to = db.get_relationships_to(&entity.id)?;
+            let from = db.get_relationships_from(&entity.id).await?;
+            let to = db.get_relationships_to(&entity.id).await?;
             if !from.is_empty() {
                 println!("  outgoing:");
                 for r in &from {
@@ -400,13 +404,13 @@ fn cmd_get(root: &Path, name: &str, include_source: bool, include_rels: bool, js
     Ok(())
 }
 
-fn cmd_list(root: &Path, kind: Option<&str>, state: Option<&str>, json: bool) -> Result<()> {
-    let db = open_db(root)?;
+async fn cmd_list(root: &Path, kind: Option<&str>, state: Option<&str>, json: bool) -> Result<()> {
+    let db = open_db(root).await?;
 
     let kind_filter = kind.and_then(EntityKind::from_str);
     let state_filter = state.and_then(EntityState::from_str);
 
-    let entities = db.list_entities(kind_filter, state_filter, None)?;
+    let entities = db.list_entities(kind_filter, state_filter, None).await?;
 
     if json {
         let items: Vec<serde_json::Value> = entities
@@ -445,11 +449,11 @@ fn cmd_list(root: &Path, kind: Option<&str>, state: Option<&str>, json: bool) ->
     Ok(())
 }
 
-fn cmd_status(root: &Path, json: bool) -> Result<()> {
-    let db = open_db(root)?;
+async fn cmd_status(root: &Path, json: bool) -> Result<()> {
+    let db = open_db(root).await?;
 
-    let all_entities = db.list_entities(None, None, None)?;
-    let active_chains = db.list_chains(None, None)?;
+    let all_entities = db.list_entities(None, None, None).await?;
+    let active_chains = db.list_chains(None, None).await?;
     let committed = active_chains
         .iter()
         .filter(|c| c.phase == ChainPhase::Committed)
@@ -458,7 +462,7 @@ fn cmd_status(root: &Path, json: bool) -> Result<()> {
         .iter()
         .filter(|c| !c.phase.is_terminal())
         .count();
-    let version = db.get_version()?;
+    let version = db.get_version().await?;
 
     // Count by kind
     let functions = all_entities.iter().filter(|e| e.kind == EntityKind::Function).count();
@@ -472,12 +476,12 @@ fn cmd_status(root: &Path, json: bool) -> Result<()> {
     let failing = all_entities.iter().filter(|e| e.state == EntityState::Failing).count();
 
     // File snapshots
-    let drifted = db.list_file_snapshots(Some(FileState::Drifted))?.len();
-    let materialized = db.list_file_snapshots(Some(FileState::Materialized))?.len();
-    let snapshot_only = db.list_file_snapshots(Some(FileState::SnapshotOnly))?.len();
+    let drifted = db.list_file_snapshots(Some(FileState::Drifted)).await?.len();
+    let materialized = db.list_file_snapshots(Some(FileState::Materialized)).await?.len();
+    let snapshot_only = db.list_file_snapshots(Some(FileState::SnapshotOnly)).await?.len();
 
     // Embeddings
-    let embeddings = db.count_embeddings()?;
+    let embeddings = db.count_embeddings().await?;
 
     if json {
         println!("{}", serde_json::to_string_pretty(&serde_json::json!({
@@ -521,20 +525,20 @@ fn cmd_status(root: &Path, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn cmd_render(root: &Path, file_path: &str, materialize: bool, json: bool) -> Result<()> {
-    let db = open_db(root)?;
+async fn cmd_render(root: &Path, file_path: &str, materialize: bool, json: bool) -> Result<()> {
+    let db = open_db(root).await?;
 
     let renderer = aivcs_core::render::TypeScriptRenderer;
     let mgr = aivcs_core::render::SnapshotManager::new(&db, root);
 
     // Get existing preamble if re-rendering
-    let existing = db.get_file_snapshot(file_path)?;
+    let existing = db.get_file_snapshot(file_path).await?;
     let preamble = existing.as_ref().and_then(|s| s.preamble.as_deref());
 
-    let snapshot = mgr.render_file(file_path, &renderer, preamble, &[])?;
+    let snapshot = mgr.render_file(file_path, &renderer, preamble, &[]).await?;
 
     if materialize {
-        mgr.materialize(file_path)?;
+        mgr.materialize(file_path).await?;
     }
 
     if json {
@@ -556,11 +560,11 @@ fn cmd_render(root: &Path, file_path: &str, materialize: bool, json: bool) -> Re
     Ok(())
 }
 
-fn cmd_drift(root: &Path, json: bool) -> Result<()> {
-    let db = open_db(root)?;
+async fn cmd_drift(root: &Path, json: bool) -> Result<()> {
+    let db = open_db(root).await?;
     let mgr = aivcs_core::render::SnapshotManager::new(&db, root);
 
-    let results = mgr.check_all_drift()?;
+    let results = mgr.check_all_drift().await?;
 
     if json {
         let items: Vec<serde_json::Value> = results
@@ -602,8 +606,8 @@ fn cmd_drift(root: &Path, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn cmd_ingest(root: &Path, file_path: &str, lang: &str, force: bool, json: bool) -> Result<()> {
-    let db = open_db(root)?;
+async fn cmd_ingest(root: &Path, file_path: &str, lang: &str, force: bool, json: bool) -> Result<()> {
+    let db = open_db(root).await?;
 
     let parser: Box<dyn aivcs_core::parser::LanguageParser> = match lang {
         "typescript" | "ts" => Box::new(aivcs_core::parser::TypeScriptParser),
@@ -611,7 +615,7 @@ fn cmd_ingest(root: &Path, file_path: &str, lang: &str, force: bool, json: bool)
         other => anyhow::bail!("unsupported language: {}. Use 'typescript' or 'rust'.", other),
     };
 
-    let result = aivcs_core::ingest::ingest_file(&db, root, file_path, parser.as_ref(), force)?;
+    let result = aivcs_core::ingest::ingest_file(&db, root, file_path, parser.as_ref(), force).await?;
 
     if json {
         println!("{}", serde_json::to_string_pretty(&serde_json::json!({
@@ -646,10 +650,10 @@ fn cmd_ingest(root: &Path, file_path: &str, lang: &str, force: bool, json: bool)
     Ok(())
 }
 
-fn cmd_ingest_recursive(root: &Path, force: bool, json: bool) -> Result<()> {
-    let db = open_db(root)?;
+async fn cmd_ingest_recursive(root: &Path, force: bool, json: bool) -> Result<()> {
+    let db = open_db(root).await?;
 
-    let result = aivcs_core::ingest::ingest_project(&db, root, force)?;
+    let result = aivcs_core::ingest::ingest_project(&db, root, force).await?;
 
     if json {
         let file_summaries: Vec<serde_json::Value> = result.file_results.iter().map(|r| {
@@ -694,12 +698,13 @@ fn cmd_ingest_recursive(root: &Path, force: bool, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn cmd_history(root: &Path, name: &str, json: bool) -> Result<()> {
-    let db = open_db(root)?;
+async fn cmd_history(root: &Path, name: &str, json: bool) -> Result<()> {
+    let db = open_db(root).await?;
 
-    let entity = db
-        .get_entity_by_name(name, None)?
-        .or_else(|| db.get_entity(name).ok().flatten());
+    let entity = match db.get_entity_by_name(name, None).await? {
+        Some(e) => Some(e),
+        None => db.get_entity(name).await.ok().flatten(),
+    };
 
     let Some(entity) = entity else {
         if json {
@@ -710,7 +715,7 @@ fn cmd_history(root: &Path, name: &str, json: bool) -> Result<()> {
         return Ok(());
     };
 
-    let diffs = aivcs_core::history::entity_history(&db, &entity.id)?;
+    let diffs = aivcs_core::history::entity_history(&db, &entity.id).await?;
 
     if json {
         let items: Vec<serde_json::Value> = diffs

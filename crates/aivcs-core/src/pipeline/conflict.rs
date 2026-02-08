@@ -30,13 +30,13 @@ impl ConflictResult {
 
 /// Run both conflict checks for a chain.
 /// Returns the first conflict found (version-based takes priority).
-pub fn detect_conflicts(
+pub async fn detect_conflicts(
     storage: &dyn Storage,
     chain_id: &str,
     base_version: i64,
 ) -> Result<ConflictResult> {
     // Check 1: Version-based — has anything committed since we started?
-    let version_conflicts = storage.detect_version_conflicts(chain_id, base_version)?;
+    let version_conflicts = storage.detect_version_conflicts(chain_id, base_version).await?;
     if !version_conflicts.is_empty() {
         return Ok(ConflictResult {
             has_conflict: true,
@@ -46,7 +46,7 @@ pub fn detect_conflicts(
     }
 
     // Check 2: Active overlap — is another in-flight chain touching our entities?
-    let active_conflicts = storage.detect_active_conflicts(chain_id)?;
+    let active_conflicts = storage.detect_active_conflicts(chain_id).await?;
     if !active_conflicts.is_empty() {
         return Ok(ConflictResult {
             has_conflict: true,

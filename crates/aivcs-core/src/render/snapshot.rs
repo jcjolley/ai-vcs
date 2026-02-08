@@ -45,7 +45,7 @@ impl<'a> SnapshotManager<'a> {
     }
 
     /// Render a file and store the snapshot (does NOT write to disk).
-    pub fn render_file(
+    pub async fn render_file(
         &self,
         file_path: &str,
         renderer: &dyn LanguageRenderer,
@@ -53,7 +53,7 @@ impl<'a> SnapshotManager<'a> {
         imports: &[ImportStatement],
     ) -> Result<FileSnapshot> {
         // Get all entities for this file
-        let entities = self.storage.get_entities_for_file(file_path)?;
+        let entities = self.storage.get_entities_for_file(file_path).await?;
 
         if entities.is_empty() {
             return Err(AivcsError::ValidationFailed(format!(
@@ -85,16 +85,16 @@ impl<'a> SnapshotManager<'a> {
         };
 
         // Store snapshot
-        self.storage.upsert_file_snapshot(&snapshot)?;
+        self.storage.upsert_file_snapshot(&snapshot).await?;
 
         Ok(snapshot)
     }
 
     /// Materialize a snapshot: write the content to disk.
-    pub fn materialize(&self, file_path: &str) -> Result<()> {
+    pub async fn materialize(&self, file_path: &str) -> Result<()> {
         let snapshot = self
             .storage
-            .get_file_snapshot(file_path)?
+            .get_file_snapshot(file_path).await?
             .ok_or_else(|| {
                 AivcsError::SnapshotNotFound(file_path.to_string())
             })?;
@@ -103,11 +103,11 @@ impl<'a> SnapshotManager<'a> {
 
         // Create parent directories if needed
         if let Some(parent) = full_path.parent() {
-            std::fs::create_dir_all(parent)?;
+            tokio::fs::create_dir_all(parent).await?;
         }
 
         // Write content
-        std::fs::write(&full_path, &snapshot.content)?;
+        tokio::fs::write(&full_path, &snapshot.content).await?;
 
         // Update snapshot state
         let now = chrono::Utc::now().timestamp_millis();
@@ -115,20 +115,20 @@ impl<'a> SnapshotManager<'a> {
             file_path,
             FileState::Materialized,
             Some(now),
-        )?;
+        ).await?;
 
         Ok(())
     }
 
     /// Materialize all snapshots that are in SnapshotOnly state.
-    pub fn materialize_all(&self) -> Result<Vec<String>> {
+    pub async fn materialize_all(&self) -> Result<Vec<String>> {
         let snapshots = self
             .storage
-            .list_file_snapshots(Some(FileState::SnapshotOnly))?;
+            .list_file_snapshots(Some(FileState::SnapshotOnly)).await?;
 
         let mut materialized = Vec::new();
         for snapshot in &snapshots {
-            self.materialize(&snapshot.file_path)?;
+            self.materialize(&snapshot.file_path).await?;
             materialized.push(snapshot.file_path.clone());
         }
 
@@ -136,8 +136,8 @@ impl<'a> SnapshotManager<'a> {
     }
 
     /// Check a single file for drift.
-    pub fn check_drift(&self, file_path: &str) -> Result<DriftResult> {
-        let snapshot = match self.storage.get_file_snapshot(file_path)? {
+    pub async fn check_drift(&self, file_path: &str) -> Result<DriftResult> {
+        let snapshot = match self.storage.get_file_snapshot(file_path).await? {
             Some(s) => s,
             None => {
                 let full_path = self.project_root.join(file_path);
@@ -168,7 +168,7 @@ impl<'a> SnapshotManager<'a> {
                     file_path,
                     FileState::Missing,
                     snapshot.materialized_at,
-                )?;
+                ).await?;
             }
             return Ok(DriftResult {
                 file_path: file_path.to_string(),
@@ -179,7 +179,7 @@ impl<'a> SnapshotManager<'a> {
         }
 
         // Read file and compare hash
-        let disk_content = std::fs::read_to_string(&full_path)?;
+        let disk_content = tokio::fs::read_to_string(&full_path).await?;
         let disk_hash = hash_content(&disk_content);
 
         if disk_hash == snapshot.hash {
@@ -195,7 +195,7 @@ impl<'a> SnapshotManager<'a> {
                 file_path,
                 FileState::Drifted,
                 snapshot.materialized_at,
-            )?;
+            ).await?;
 
             Ok(DriftResult {
                 file_path: file_path.to_string(),
@@ -207,22 +207,22 @@ impl<'a> SnapshotManager<'a> {
     }
 
     /// Check all materialized files for drift.
-    pub fn check_all_drift(&self) -> Result<Vec<DriftResult>> {
+    pub async fn check_all_drift(&self) -> Result<Vec<DriftResult>> {
         let snapshots = self
             .storage
-            .list_file_snapshots(Some(FileState::Materialized))?;
+            .list_file_snapshots(Some(FileState::Materialized)).await?;
 
         let mut results = Vec::new();
         for snapshot in &snapshots {
-            results.push(self.check_drift(&snapshot.file_path)?);
+            results.push(self.check_drift(&snapshot.file_path).await?);
         }
 
         Ok(results)
     }
 
     /// Get all drifted files (blocks commit until resolved).
-    pub fn get_drifted_files(&self) -> Result<Vec<FileSnapshot>> {
-        self.storage.list_file_snapshots(Some(FileState::Drifted))
+    pub async fn get_drifted_files(&self) -> Result<Vec<FileSnapshot>> {
+        self.storage.list_file_snapshots(Some(FileState::Drifted)).await
     }
 }
 

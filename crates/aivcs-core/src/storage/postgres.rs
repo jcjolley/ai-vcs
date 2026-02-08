@@ -1,15 +1,15 @@
 //! PostgreSQL storage backend for AI-VCS.
 //!
-//! Uses `r2d2` connection pooling with the synchronous `postgres` crate.
+//! Uses `deadpool-postgres` connection pooling with the async `tokio-postgres` crate.
 //! All tables live in the `aivcs` schema (configurable).
 //! Embeddings use pgvector's `vector(384)` type with HNSW indexing.
 
 #![cfg(feature = "postgresql")]
 
-use r2d2::Pool;
-use r2d2_postgres::PostgresConnectionManager;
-use postgres::NoTls;
+use deadpool_postgres::{Config, Pool, Runtime};
+use tokio_postgres::NoTls;
 
+use async_trait::async_trait;
 use crate::error::{AivcsError, Result};
 use crate::model::*;
 use crate::storage::pg_migrations;
@@ -17,7 +17,7 @@ use crate::storage::Storage;
 
 /// PostgreSQL-backed storage for AI-VCS.
 pub struct PostgresStorage {
-    pool: Pool<PostgresConnectionManager<NoTls>>,
+    pool: Pool,
     schema: String,
 }
 
@@ -29,29 +29,25 @@ impl PostgresStorage {
     /// - `"host=localhost dbname=bobiverse_memory user=josh"`
     ///
     /// Creates the `aivcs` schema if it doesn't exist and runs pending migrations.
-    pub fn connect(connection_string: &str) -> Result<Self> {
-        Self::connect_with_schema(connection_string, "aivcs")
+    pub async fn connect(connection_string: &str) -> Result<Self> {
+        Self::connect_with_schema(connection_string, "aivcs").await
     }
 
     /// Connect with a custom schema name (useful for testing).
-    pub fn connect_with_schema(connection_string: &str, schema: &str) -> Result<Self> {
-        let manager = PostgresConnectionManager::new(
-            connection_string.parse().map_err(|e: postgres::Error| {
-                AivcsError::PostgresDatabase(format!("invalid connection string: {}", e))
-            })?,
-            NoTls,
-        );
+    pub async fn connect_with_schema(connection_string: &str, schema: &str) -> Result<Self> {
+        let mut cfg = Config::new();
+        cfg.url = Some(connection_string.to_string());
 
-        let pool = Pool::builder()
-            .max_size(4)
-            .build(manager)
+        let pool = cfg
+            .create_pool(Some(Runtime::Tokio1), NoTls)
             .map_err(|e| AivcsError::PostgresDatabase(format!("pool creation failed: {}", e)))?;
 
         // Run migrations
-        let mut conn = pool
+        let mut client = pool
             .get()
+            .await
             .map_err(|e| AivcsError::PostgresDatabase(format!("connection failed: {}", e)))?;
-        pg_migrations::run_pg_migrations(&mut conn, schema)?;
+        pg_migrations::run_pg_migrations(&mut client, schema).await?;
 
         Ok(Self {
             pool,
@@ -60,17 +56,20 @@ impl PostgresStorage {
     }
 
     /// Get a connection from the pool with search_path set.
-    fn conn(&self) -> Result<r2d2::PooledConnection<PostgresConnectionManager<NoTls>>> {
-        let mut conn = self
+    async fn conn(&self) -> Result<deadpool_postgres::Client> {
+        let client = self
             .pool
             .get()
+            .await
             .map_err(|e| AivcsError::PostgresDatabase(format!("pool error: {}", e)))?;
-        conn.execute(
-            &format!("SET search_path TO {}, public", self.schema),
-            &[],
-        )
-        .map_err(pg_err)?;
-        Ok(conn)
+        client
+            .execute(
+                &format!("SET search_path TO {}, public", self.schema),
+                &[],
+            )
+            .await
+            .map_err(pg_err)?;
+        Ok(client)
     }
 
     fn now_ms() -> i64 {
@@ -82,32 +81,36 @@ impl PostgresStorage {
     }
 }
 
+#[async_trait]
 impl Storage for PostgresStorage {
     // ================================================================
     // Storage Meta
     // ================================================================
 
-    fn get_version(&self) -> Result<i64> {
-        let mut conn = self.conn()?;
-        let row = conn
+    async fn get_version(&self) -> Result<i64> {
+        let client = self.conn().await?;
+        let row = client
             .query_one(
                 "SELECT value FROM storage_meta WHERE key = 'version'",
                 &[],
             )
+            .await
             .map_err(pg_err)?;
         let v: String = row.get(0);
         Ok(v.parse::<i64>().unwrap_or(0))
     }
 
-    fn increment_version(&self) -> Result<i64> {
-        let current = self.get_version()?;
+    async fn increment_version(&self) -> Result<i64> {
+        let current = self.get_version().await?;
         let next = current + 1;
-        let mut conn = self.conn()?;
-        conn.execute(
-            "UPDATE storage_meta SET value = $1 WHERE key = 'version'",
-            &[&next.to_string()],
-        )
-        .map_err(pg_err)?;
+        let client = self.conn().await?;
+        client
+            .execute(
+                "UPDATE storage_meta SET value = $1 WHERE key = 'version'",
+                &[&next.to_string()],
+            )
+            .await
+            .map_err(pg_err)?;
         Ok(next)
     }
 
@@ -115,15 +118,16 @@ impl Storage for PostgresStorage {
     // Entity CRUD
     // ================================================================
 
-    fn create_entity(&self, input: EntityInput) -> Result<Entity> {
-        let mut conn = self.conn()?;
+    async fn create_entity(&self, input: EntityInput) -> Result<Entity> {
+        let client = self.conn().await?;
 
         // Check name uniqueness
-        let row = conn
+        let row = client
             .query_one(
                 "SELECT EXISTS(SELECT 1 FROM entities WHERE name = $1 AND version_ns IS NOT DISTINCT FROM $2)",
                 &[&input.name, &input.version_ns],
             )
+            .await
             .map_err(pg_err)?;
         let exists: bool = row.get(0);
         if exists {
@@ -134,37 +138,41 @@ impl Storage for PostgresStorage {
         let now = Self::now_ms();
         let kind_str = input.kind.as_str().to_string();
 
-        conn.execute(
-            "INSERT INTO entities (id, name, kind, parent_id, source, state, version_ns, file_path, intent, created_at, modified_at)
-             VALUES ($1, $2, $3, $4, $5, 'DEFINED', $6, $7, $8, $9, $10)",
-            &[
-                &id,
-                &input.name,
-                &kind_str,
-                &input.parent_id,
-                &input.source,
-                &input.version_ns,
-                &input.file_path,
-                &input.intent,
-                &now,
-                &now,
-            ],
-        )
-        .map_err(pg_err)?;
+        client
+            .execute(
+                "INSERT INTO entities (id, name, kind, parent_id, source, state, version_ns, file_path, intent, created_at, modified_at)
+                 VALUES ($1, $2, $3, $4, $5, 'DEFINED', $6, $7, $8, $9, $10)",
+                &[
+                    &id,
+                    &input.name,
+                    &kind_str,
+                    &input.parent_id,
+                    &input.source,
+                    &input.version_ns,
+                    &input.file_path,
+                    &input.intent,
+                    &now,
+                    &now,
+                ],
+            )
+            .await
+            .map_err(pg_err)?;
 
-        self.get_entity(&id)?
+        self.get_entity(&id)
+            .await?
             .ok_or_else(|| AivcsError::EntityNotFound(id))
     }
 
-    fn get_entity(&self, id: &str) -> Result<Option<Entity>> {
-        let mut conn = self.conn()?;
-        let rows = conn
+    async fn get_entity(&self, id: &str) -> Result<Option<Entity>> {
+        let client = self.conn().await?;
+        let rows = client
             .query(
                 "SELECT id, name, kind, parent_id, source, state, version_ns, file_path,
                         intent, leading_comments, trailing_comments, created_at, modified_at
                  FROM entities WHERE id = $1",
                 &[&id],
             )
+            .await
             .map_err(pg_err)?;
 
         if rows.is_empty() {
@@ -174,15 +182,16 @@ impl Storage for PostgresStorage {
         Ok(Some(row_to_entity(&rows[0])))
     }
 
-    fn get_entity_by_name(&self, name: &str, version_ns: Option<&str>) -> Result<Option<Entity>> {
-        let mut conn = self.conn()?;
-        let rows = conn
+    async fn get_entity_by_name(&self, name: &str, version_ns: Option<&str>) -> Result<Option<Entity>> {
+        let client = self.conn().await?;
+        let rows = client
             .query(
                 "SELECT id, name, kind, parent_id, source, state, version_ns, file_path,
                         intent, leading_comments, trailing_comments, created_at, modified_at
                  FROM entities WHERE name = $1 AND version_ns IS NOT DISTINCT FROM $2",
                 &[&name, &version_ns],
             )
+            .await
             .map_err(pg_err)?;
 
         if rows.is_empty() {
@@ -192,9 +201,10 @@ impl Storage for PostgresStorage {
         Ok(Some(row_to_entity(&rows[0])))
     }
 
-    fn update_entity(&self, id: &str, updates: EntityUpdate) -> Result<Entity> {
+    async fn update_entity(&self, id: &str, updates: EntityUpdate) -> Result<Entity> {
         let existing = self
-            .get_entity(id)?
+            .get_entity(id)
+            .await?
             .ok_or_else(|| AivcsError::EntityNotFound(id.to_string()))?;
 
         // Validate state transition
@@ -207,17 +217,19 @@ impl Storage for PostgresStorage {
             }
         }
 
-        let mut conn = self.conn()?;
+        let client = self.conn().await?;
 
         // Track rename
         if let Some(ref new_name) = updates.name {
             if *new_name != existing.name {
                 let now = Self::now_ms();
-                conn.execute(
-                    "INSERT INTO entity_previous_names (entity_id, name, renamed_at) VALUES ($1, $2, $3)",
-                    &[&id, &existing.name, &now],
-                )
-                .map_err(pg_err)?;
+                client
+                    .execute(
+                        "INSERT INTO entity_previous_names (entity_id, name, renamed_at) VALUES ($1, $2, $3)",
+                        &[&id, &existing.name, &now],
+                    )
+                    .await
+                    .map_err(pg_err)?;
             }
         }
 
@@ -236,47 +248,51 @@ impl Storage for PostgresStorage {
         let kind_str = kind.as_str().to_string();
         let state_str = state.as_str().to_string();
 
-        conn.execute(
-            "UPDATE entities SET name = $1, kind = $2, parent_id = $3, source = $4,
-                    state = $5, version_ns = $6, file_path = $7, intent = $8,
-                    leading_comments = $9, trailing_comments = $10, modified_at = $11
-             WHERE id = $12",
-            &[
-                &name,
-                &kind_str,
-                &parent_id,
-                &source,
-                &state_str,
-                &version_ns,
-                &file_path,
-                &intent,
-                &leading_comments,
-                &trailing_comments,
-                &now,
-                &id,
-            ],
-        )
-        .map_err(pg_err)?;
+        client
+            .execute(
+                "UPDATE entities SET name = $1, kind = $2, parent_id = $3, source = $4,
+                        state = $5, version_ns = $6, file_path = $7, intent = $8,
+                        leading_comments = $9, trailing_comments = $10, modified_at = $11
+                 WHERE id = $12",
+                &[
+                    &name,
+                    &kind_str,
+                    &parent_id,
+                    &source,
+                    &state_str,
+                    &version_ns,
+                    &file_path,
+                    &intent,
+                    &leading_comments,
+                    &trailing_comments,
+                    &now,
+                    &id,
+                ],
+            )
+            .await
+            .map_err(pg_err)?;
 
-        self.get_entity(id)?
+        self.get_entity(id)
+            .await?
             .ok_or_else(|| AivcsError::EntityNotFound(id.to_string()))
     }
 
-    fn delete_entity(&self, id: &str) -> Result<bool> {
-        let mut conn = self.conn()?;
-        let rows = conn
+    async fn delete_entity(&self, id: &str) -> Result<bool> {
+        let client = self.conn().await?;
+        let rows = client
             .execute("DELETE FROM entities WHERE id = $1", &[&id])
+            .await
             .map_err(pg_err)?;
         Ok(rows > 0)
     }
 
-    fn list_entities(
+    async fn list_entities(
         &self,
         kind: Option<EntityKind>,
         state: Option<EntityState>,
         parent_id: Option<&str>,
     ) -> Result<Vec<Entity>> {
-        let mut conn = self.conn()?;
+        let client = self.conn().await?;
 
         let mut sql = String::from(
             "SELECT id, name, kind, parent_id, source, state, version_ns, file_path,
@@ -284,7 +300,7 @@ impl Storage for PostgresStorage {
              FROM entities WHERE 1=1",
         );
 
-        // Build dynamic params — postgres crate needs owned values
+        // Build dynamic params — tokio-postgres crate needs owned values
         let mut param_strs: Vec<String> = Vec::new();
         let mut param_idx = 0usize;
 
@@ -306,33 +322,35 @@ impl Storage for PostgresStorage {
 
         sql.push_str(" ORDER BY name");
 
-        let params: Vec<&(dyn postgres::types::ToSql + Sync)> =
-            param_strs.iter().map(|s| s as &(dyn postgres::types::ToSql + Sync)).collect();
+        let params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
+            param_strs.iter().map(|s| s as &(dyn tokio_postgres::types::ToSql + Sync)).collect();
 
-        let rows = conn.query(&sql, &params).map_err(pg_err)?;
+        let rows = client.query(&sql, &params).await.map_err(pg_err)?;
         Ok(rows.iter().map(row_to_entity).collect())
     }
 
-    fn get_entities_for_file(&self, file_path: &str) -> Result<Vec<Entity>> {
-        let mut conn = self.conn()?;
-        let rows = conn
+    async fn get_entities_for_file(&self, file_path: &str) -> Result<Vec<Entity>> {
+        let client = self.conn().await?;
+        let rows = client
             .query(
                 "SELECT id, name, kind, parent_id, source, state, version_ns, file_path,
                         intent, leading_comments, trailing_comments, created_at, modified_at
                  FROM entities WHERE file_path = $1 ORDER BY name",
                 &[&file_path],
             )
+            .await
             .map_err(pg_err)?;
         Ok(rows.iter().map(row_to_entity).collect())
     }
 
-    fn get_entity_file_paths(&self) -> Result<Vec<String>> {
-        let mut conn = self.conn()?;
-        let rows = conn
+    async fn get_entity_file_paths(&self) -> Result<Vec<String>> {
+        let client = self.conn().await?;
+        let rows = client
             .query(
                 "SELECT DISTINCT file_path FROM entities WHERE file_path IS NOT NULL ORDER BY file_path",
                 &[],
             )
+            .await
             .map_err(pg_err)?;
         Ok(rows.iter().map(|r| r.get(0)).collect())
     }
@@ -341,88 +359,94 @@ impl Storage for PostgresStorage {
     // Relationship CRUD
     // ================================================================
 
-    fn create_relationship(&self, rel: &Relationship) -> Result<()> {
-        let mut conn = self.conn()?;
+    async fn create_relationship(&self, rel: &Relationship) -> Result<()> {
+        let client = self.conn().await?;
         let rel_type_str = rel.rel_type.as_str().to_string();
         // Convert metadata to a JSON string and cast to JSONB in SQL.
         // Use CAST($5::text AS jsonb) to handle NULL properly.
         let metadata_json = rel.metadata.as_ref().map(|v| v.to_string());
 
-        conn.execute(
-            "INSERT INTO relationships (from_id, to_id, type, ordinal, metadata)
-             VALUES ($1, $2, $3, $4, ($5::text)::jsonb)",
-            &[
-                &rel.from_id,
-                &rel.to_id,
-                &rel_type_str,
-                &rel.ordinal,
-                &metadata_json,
-            ],
-        )
-        .map_err(|e| {
-            let msg = format!("{:?}", e);
-            if msg.contains("duplicate key") || msg.contains("unique_violation") || msg.contains("unique constraint") {
-                AivcsError::DuplicateRelationship {
-                    from_id: rel.from_id.clone(),
-                    to_id: rel.to_id.clone(),
-                    rel_type: rel.rel_type.as_str().to_string(),
+        client
+            .execute(
+                "INSERT INTO relationships (from_id, to_id, type, ordinal, metadata)
+                 VALUES ($1, $2, $3, $4, ($5::text)::jsonb)",
+                &[
+                    &rel.from_id,
+                    &rel.to_id,
+                    &rel_type_str,
+                    &rel.ordinal,
+                    &metadata_json,
+                ],
+            )
+            .await
+            .map_err(|e| {
+                let msg = format!("{:?}", e);
+                if msg.contains("duplicate key") || msg.contains("unique_violation") || msg.contains("unique constraint") {
+                    AivcsError::DuplicateRelationship {
+                        from_id: rel.from_id.clone(),
+                        to_id: rel.to_id.clone(),
+                        rel_type: rel.rel_type.as_str().to_string(),
+                    }
+                } else {
+                    AivcsError::PostgresDatabase(msg)
                 }
-            } else {
-                AivcsError::PostgresDatabase(msg)
-            }
-        })?;
+            })?;
         Ok(())
     }
 
-    fn get_relationships_from(&self, from_id: &str) -> Result<Vec<Relationship>> {
-        let mut conn = self.conn()?;
-        let rows = conn
+    async fn get_relationships_from(&self, from_id: &str) -> Result<Vec<Relationship>> {
+        let client = self.conn().await?;
+        let rows = client
             .query(
                 "SELECT from_id, to_id, type, ordinal, metadata::text
                  FROM relationships WHERE from_id = $1 ORDER BY type, ordinal",
                 &[&from_id],
             )
+            .await
             .map_err(pg_err)?;
         Ok(rows.iter().map(row_to_relationship).collect())
     }
 
-    fn get_relationships_to(&self, to_id: &str) -> Result<Vec<Relationship>> {
-        let mut conn = self.conn()?;
-        let rows = conn
+    async fn get_relationships_to(&self, to_id: &str) -> Result<Vec<Relationship>> {
+        let client = self.conn().await?;
+        let rows = client
             .query(
                 "SELECT from_id, to_id, type, ordinal, metadata::text
                  FROM relationships WHERE to_id = $1 ORDER BY type, ordinal",
                 &[&to_id],
             )
+            .await
             .map_err(pg_err)?;
         Ok(rows.iter().map(row_to_relationship).collect())
     }
 
-    fn delete_relationship(
+    async fn delete_relationship(
         &self,
         from_id: &str,
         to_id: &str,
         rel_type: RelationshipType,
         ordinal: i32,
     ) -> Result<bool> {
-        let mut conn = self.conn()?;
+        let client = self.conn().await?;
         let rel_type_str = rel_type.as_str().to_string();
-        let rows = conn
+        let rows = client
             .execute(
                 "DELETE FROM relationships WHERE from_id = $1 AND to_id = $2 AND type = $3 AND ordinal = $4",
                 &[&from_id, &to_id, &rel_type_str, &ordinal],
             )
+            .await
             .map_err(pg_err)?;
         Ok(rows > 0)
     }
 
-    fn delete_relationships_for(&self, entity_id: &str) -> Result<u64> {
-        let mut conn = self.conn()?;
-        let rows = conn
+    async fn delete_relationships_for(&self, entity_id: &str) -> Result<u64> {
+        let client = self.conn().await?;
+        let rows = client
             .execute(
                 "DELETE FROM relationships WHERE from_id = $1 OR to_id = $1",
                 &[&entity_id],
             )
+            .await
             .map_err(pg_err)?;
         Ok(rows)
     }
@@ -431,38 +455,42 @@ impl Storage for PostgresStorage {
     // TypeNode CRUD
     // ================================================================
 
-    fn create_type_node(&self, input: TypeNodeInput) -> Result<TypeNode> {
-        let mut conn = self.conn()?;
+    async fn create_type_node(&self, input: TypeNodeInput) -> Result<TypeNode> {
+        let client = self.conn().await?;
         let now = Self::now_ms();
         let kind_str = input.kind.as_str().to_string();
 
-        conn.execute(
-            "INSERT INTO type_nodes (id, kind, language, defined_by, package, version, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
-            &[
-                &input.id,
-                &kind_str,
-                &input.language,
-                &input.defined_by,
-                &input.package,
-                &input.version,
-                &now,
-            ],
-        )
-        .map_err(pg_err)?;
+        client
+            .execute(
+                "INSERT INTO type_nodes (id, kind, language, defined_by, package, version, created_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                &[
+                    &input.id,
+                    &kind_str,
+                    &input.language,
+                    &input.defined_by,
+                    &input.package,
+                    &input.version,
+                    &now,
+                ],
+            )
+            .await
+            .map_err(pg_err)?;
 
-        self.get_type_node(&input.id)?
+        self.get_type_node(&input.id)
+            .await?
             .ok_or_else(|| AivcsError::TypeNotFound(input.id))
     }
 
-    fn get_type_node(&self, id: &str) -> Result<Option<TypeNode>> {
-        let mut conn = self.conn()?;
-        let rows = conn
+    async fn get_type_node(&self, id: &str) -> Result<Option<TypeNode>> {
+        let client = self.conn().await?;
+        let rows = client
             .query(
                 "SELECT id, kind, language, defined_by, package, version, created_at
                  FROM type_nodes WHERE id = $1",
                 &[&id],
             )
+            .await
             .map_err(pg_err)?;
 
         if rows.is_empty() {
@@ -481,10 +509,11 @@ impl Storage for PostgresStorage {
         }))
     }
 
-    fn delete_type_node(&self, id: &str) -> Result<bool> {
-        let mut conn = self.conn()?;
-        let rows = conn
+    async fn delete_type_node(&self, id: &str) -> Result<bool> {
+        let client = self.conn().await?;
+        let rows = client
             .execute("DELETE FROM type_nodes WHERE id = $1", &[&id])
+            .await
             .map_err(pg_err)?;
         Ok(rows > 0)
     }
@@ -493,11 +522,11 @@ impl Storage for PostgresStorage {
     // Chain CRUD
     // ================================================================
 
-    fn create_chain(&self, input: ChainInput) -> Result<Chain> {
-        let mut conn = self.conn()?;
+    async fn create_chain(&self, input: ChainInput) -> Result<Chain> {
+        let client = self.conn().await?;
         let id = Self::new_id("ch");
         let now = Self::now_ms();
-        let base_version = self.get_version()?;
+        let base_version = self.get_version().await?;
 
         let initial_phase = match input.chain_type {
             ChainType::Exploration | ChainType::Propagation => ChainPhase::Implement,
@@ -507,33 +536,37 @@ impl Storage for PostgresStorage {
         let type_str = input.chain_type.as_str().to_string();
         let phase_str = initial_phase.as_str().to_string();
 
-        conn.execute(
-            "INSERT INTO chains (id, type, name, phase, author, started_at, base_version)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
-            &[
-                &id,
-                &type_str,
-                &input.name,
-                &phase_str,
-                &input.author,
-                &now,
-                &base_version,
-            ],
-        )
-        .map_err(pg_err)?;
+        client
+            .execute(
+                "INSERT INTO chains (id, type, name, phase, author, started_at, base_version)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                &[
+                    &id,
+                    &type_str,
+                    &input.name,
+                    &phase_str,
+                    &input.author,
+                    &now,
+                    &base_version,
+                ],
+            )
+            .await
+            .map_err(pg_err)?;
 
-        self.get_chain(&id)?
+        self.get_chain(&id)
+            .await?
             .ok_or_else(|| AivcsError::ChainNotFound(id))
     }
 
-    fn get_chain(&self, id: &str) -> Result<Option<Chain>> {
-        let mut conn = self.conn()?;
-        let rows = conn
+    async fn get_chain(&self, id: &str) -> Result<Option<Chain>> {
+        let client = self.conn().await?;
+        let rows = client
             .query(
                 "SELECT id, type, name, phase, author, adr_id, started_at, committed_at, base_version, committed_version
                  FROM chains WHERE id = $1",
                 &[&id],
             )
+            .await
             .map_err(pg_err)?;
 
         if rows.is_empty() {
@@ -543,9 +576,10 @@ impl Storage for PostgresStorage {
         Ok(Some(row_to_chain(&rows[0])))
     }
 
-    fn update_chain_phase(&self, id: &str, phase: ChainPhase) -> Result<Chain> {
+    async fn update_chain_phase(&self, id: &str, phase: ChainPhase) -> Result<Chain> {
         let existing = self
-            .get_chain(id)?
+            .get_chain(id)
+            .await?
             .ok_or_else(|| AivcsError::ChainNotFound(id.to_string()))?;
 
         if existing.phase.is_terminal() {
@@ -559,39 +593,44 @@ impl Storage for PostgresStorage {
         };
 
         let committed_version = if phase == ChainPhase::Committed {
-            Some(self.increment_version()?)
+            Some(self.increment_version().await?)
         } else {
             existing.committed_version
         };
 
-        let mut conn = self.conn()?;
+        let client = self.conn().await?;
         let phase_str = phase.as_str().to_string();
-        conn.execute(
-            "UPDATE chains SET phase = $1, committed_at = $2, committed_version = $3 WHERE id = $4",
-            &[&phase_str, &committed_at, &committed_version, &id],
-        )
-        .map_err(pg_err)?;
+        client
+            .execute(
+                "UPDATE chains SET phase = $1, committed_at = $2, committed_version = $3 WHERE id = $4",
+                &[&phase_str, &committed_at, &committed_version, &id],
+            )
+            .await
+            .map_err(pg_err)?;
 
-        self.get_chain(id)?
+        self.get_chain(id)
+            .await?
             .ok_or_else(|| AivcsError::ChainNotFound(id.to_string()))
     }
 
-    fn set_chain_adr(&self, chain_id: &str, adr_id: &str) -> Result<()> {
-        let mut conn = self.conn()?;
-        conn.execute(
-            "UPDATE chains SET adr_id = $1 WHERE id = $2",
-            &[&adr_id, &chain_id],
-        )
-        .map_err(pg_err)?;
+    async fn set_chain_adr(&self, chain_id: &str, adr_id: &str) -> Result<()> {
+        let client = self.conn().await?;
+        client
+            .execute(
+                "UPDATE chains SET adr_id = $1 WHERE id = $2",
+                &[&adr_id, &chain_id],
+            )
+            .await
+            .map_err(pg_err)?;
         Ok(())
     }
 
-    fn list_chains(
+    async fn list_chains(
         &self,
         chain_type: Option<ChainType>,
         phase: Option<ChainPhase>,
     ) -> Result<Vec<Chain>> {
-        let mut conn = self.conn()?;
+        let client = self.conn().await?;
         let mut sql = String::from(
             "SELECT id, type, name, phase, author, adr_id, started_at, committed_at, base_version, committed_version
              FROM chains WHERE 1=1",
@@ -613,31 +652,34 @@ impl Storage for PostgresStorage {
 
         sql.push_str(" ORDER BY started_at DESC");
 
-        let params: Vec<&(dyn postgres::types::ToSql + Sync)> =
-            param_strs.iter().map(|s| s as &(dyn postgres::types::ToSql + Sync)).collect();
+        let params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
+            param_strs.iter().map(|s| s as &(dyn tokio_postgres::types::ToSql + Sync)).collect();
 
-        let rows = conn.query(&sql, &params).map_err(pg_err)?;
+        let rows = client.query(&sql, &params).await.map_err(pg_err)?;
         Ok(rows.iter().map(row_to_chain).collect())
     }
 
-    fn add_chain_entity(&self, chain_id: &str, entity_id: &str) -> Result<()> {
-        let mut conn = self.conn()?;
-        conn.execute(
-            "INSERT INTO chain_entities (chain_id, entity_id) VALUES ($1, $2)
-             ON CONFLICT DO NOTHING",
-            &[&chain_id, &entity_id],
-        )
-        .map_err(pg_err)?;
+    async fn add_chain_entity(&self, chain_id: &str, entity_id: &str) -> Result<()> {
+        let client = self.conn().await?;
+        client
+            .execute(
+                "INSERT INTO chain_entities (chain_id, entity_id) VALUES ($1, $2)
+                 ON CONFLICT DO NOTHING",
+                &[&chain_id, &entity_id],
+            )
+            .await
+            .map_err(pg_err)?;
         Ok(())
     }
 
-    fn get_chain_entities(&self, chain_id: &str) -> Result<Vec<String>> {
-        let mut conn = self.conn()?;
-        let rows = conn
+    async fn get_chain_entities(&self, chain_id: &str) -> Result<Vec<String>> {
+        let client = self.conn().await?;
+        let rows = client
             .query(
                 "SELECT entity_id FROM chain_entities WHERE chain_id = $1",
                 &[&chain_id],
             )
+            .await
             .map_err(pg_err)?;
         Ok(rows.iter().map(|r| r.get(0)).collect())
     }
@@ -646,74 +688,84 @@ impl Storage for PostgresStorage {
     // ADR CRUD
     // ================================================================
 
-    fn create_adr(&self, input: AdrInput) -> Result<Adr> {
+    async fn create_adr(&self, input: AdrInput) -> Result<Adr> {
         if input.adr_type == AdrType::Bugfix && input.root_cause.is_none() {
             return Err(AivcsError::MissingRootCause);
         }
 
-        let mut conn = self.conn()?;
+        let client = self.conn().await?;
         let id = Self::new_id("adr");
         let now = Self::now_ms();
         let type_str = input.adr_type.as_str().to_string();
 
-        conn.execute(
-            "INSERT INTO adrs (id, entity_id, chain_id, type, context, root_cause, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
-            &[
-                &id,
-                &input.entity_id,
-                &input.chain_id,
-                &type_str,
-                &input.context,
-                &input.root_cause,
-                &now,
-            ],
-        )
-        .map_err(pg_err)?;
+        client
+            .execute(
+                "INSERT INTO adrs (id, entity_id, chain_id, type, context, root_cause, created_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                &[
+                    &id,
+                    &input.entity_id,
+                    &input.chain_id,
+                    &type_str,
+                    &input.context,
+                    &input.root_cause,
+                    &now,
+                ],
+            )
+            .await
+            .map_err(pg_err)?;
 
         // Insert acceptance criteria
         for (i, criterion) in input.acceptance_criteria.iter().enumerate() {
-            conn.execute(
-                "INSERT INTO adr_acceptance_criteria (adr_id, ordinal, criterion) VALUES ($1, $2, $3)",
-                &[&id, &(i as i32), &criterion],
-            )
-            .map_err(pg_err)?;
+            client
+                .execute(
+                    "INSERT INTO adr_acceptance_criteria (adr_id, ordinal, criterion) VALUES ($1, $2, $3)",
+                    &[&id, &(i as i32), &criterion],
+                )
+                .await
+                .map_err(pg_err)?;
         }
 
         // Insert alternatives
         if let Some(alternatives) = &input.alternatives {
             for (i, alt) in alternatives.iter().enumerate() {
-                conn.execute(
-                    "INSERT INTO adr_alternatives (adr_id, ordinal, option_text, rejected) VALUES ($1, $2, $3, $4)",
-                    &[&id, &(i as i32), &alt.option, &alt.rejected],
-                )
-                .map_err(pg_err)?;
+                client
+                    .execute(
+                        "INSERT INTO adr_alternatives (adr_id, ordinal, option_text, rejected) VALUES ($1, $2, $3, $4)",
+                        &[&id, &(i as i32), &alt.option, &alt.rejected],
+                    )
+                    .await
+                    .map_err(pg_err)?;
             }
         }
 
         // Insert consequences
         if let Some(consequences) = &input.consequences {
             for (i, consequence) in consequences.iter().enumerate() {
-                conn.execute(
-                    "INSERT INTO adr_consequences (adr_id, ordinal, consequence) VALUES ($1, $2, $3)",
-                    &[&id, &(i as i32), &consequence],
-                )
-                .map_err(pg_err)?;
+                client
+                    .execute(
+                        "INSERT INTO adr_consequences (adr_id, ordinal, consequence) VALUES ($1, $2, $3)",
+                        &[&id, &(i as i32), &consequence],
+                    )
+                    .await
+                    .map_err(pg_err)?;
             }
         }
 
-        self.get_adr(&id)?
+        self.get_adr(&id)
+            .await?
             .ok_or_else(|| AivcsError::AdrNotFound(id))
     }
 
-    fn get_adr(&self, id: &str) -> Result<Option<Adr>> {
-        let mut conn = self.conn()?;
-        let rows = conn
+    async fn get_adr(&self, id: &str) -> Result<Option<Adr>> {
+        let client = self.conn().await?;
+        let rows = client
             .query(
                 "SELECT id, entity_id, chain_id, type, context, root_cause, created_at
                  FROM adrs WHERE id = $1",
                 &[&id],
             )
+            .await
             .map_err(pg_err)?;
 
         if rows.is_empty() {
@@ -730,20 +782,22 @@ impl Storage for PostgresStorage {
         let created_at: i64 = row.get(6);
 
         // Load acceptance criteria
-        let criteria_rows = conn
+        let criteria_rows = client
             .query(
                 "SELECT criterion FROM adr_acceptance_criteria WHERE adr_id = $1 ORDER BY ordinal",
                 &[&adr_id],
             )
+            .await
             .map_err(pg_err)?;
         let criteria: Vec<String> = criteria_rows.iter().map(|r| r.get(0)).collect();
 
         // Load alternatives
-        let alt_rows = conn
+        let alt_rows = client
             .query(
                 "SELECT option_text, rejected FROM adr_alternatives WHERE adr_id = $1 ORDER BY ordinal",
                 &[&adr_id],
             )
+            .await
             .map_err(pg_err)?;
         let alternatives: Vec<Alternative> = alt_rows
             .iter()
@@ -754,11 +808,12 @@ impl Storage for PostgresStorage {
             .collect();
 
         // Load consequences
-        let cons_rows = conn
+        let cons_rows = client
             .query(
                 "SELECT consequence FROM adr_consequences WHERE adr_id = $1 ORDER BY ordinal",
                 &[&adr_id],
             )
+            .await
             .map_err(pg_err)?;
         let consequences: Vec<String> = cons_rows.iter().map(|r| r.get(0)).collect();
 
@@ -784,10 +839,11 @@ impl Storage for PostgresStorage {
         }))
     }
 
-    fn delete_adr(&self, id: &str) -> Result<bool> {
-        let mut conn = self.conn()?;
-        let rows = conn
+    async fn delete_adr(&self, id: &str) -> Result<bool> {
+        let client = self.conn().await?;
+        let rows = client
             .execute("DELETE FROM adrs WHERE id = $1", &[&id])
+            .await
             .map_err(pg_err)?;
         Ok(rows > 0)
     }
@@ -796,34 +852,38 @@ impl Storage for PostgresStorage {
     // Test Proves CRUD
     // ================================================================
 
-    fn create_test_proves(&self, adr_id: &str, proves: &[(i32, &str)]) -> Result<()> {
-        let mut conn = self.conn()?;
+    async fn create_test_proves(&self, adr_id: &str, proves: &[(i32, String)]) -> Result<()> {
+        let client = self.conn().await?;
         for (criterion_ordinal, prove_text) in proves {
-            conn.execute(
-                "INSERT INTO test_proves (adr_id, criterion_ordinal, prove_text) VALUES ($1, $2, $3)",
-                &[&adr_id, criterion_ordinal, prove_text],
-            )
-            .map_err(pg_err)?;
+            client
+                .execute(
+                    "INSERT INTO test_proves (adr_id, criterion_ordinal, prove_text) VALUES ($1, $2, $3)",
+                    &[&adr_id, criterion_ordinal, prove_text],
+                )
+                .await
+                .map_err(pg_err)?;
         }
         Ok(())
     }
 
-    fn get_test_proves(&self, adr_id: &str) -> Result<Vec<(i32, String)>> {
-        let mut conn = self.conn()?;
-        let rows = conn
+    async fn get_test_proves(&self, adr_id: &str) -> Result<Vec<(i32, String)>> {
+        let client = self.conn().await?;
+        let rows = client
             .query(
                 "SELECT criterion_ordinal, prove_text FROM test_proves
                  WHERE adr_id = $1 ORDER BY criterion_ordinal",
                 &[&adr_id],
             )
+            .await
             .map_err(pg_err)?;
         Ok(rows.iter().map(|r| (r.get(0), r.get(1))).collect())
     }
 
-    fn delete_test_proves(&self, adr_id: &str) -> Result<u64> {
-        let mut conn = self.conn()?;
-        let rows = conn
+    async fn delete_test_proves(&self, adr_id: &str) -> Result<u64> {
+        let client = self.conn().await?;
+        let rows = client
             .execute("DELETE FROM test_proves WHERE adr_id = $1", &[&adr_id])
+            .await
             .map_err(pg_err)?;
         Ok(rows)
     }
@@ -832,31 +892,33 @@ impl Storage for PostgresStorage {
     // Entity Snapshot CRUD
     // ================================================================
 
-    fn create_entity_snapshot(&self, entity: &Entity, chain_id: &str) -> Result<EntitySnapshot> {
-        let mut conn = self.conn()?;
+    async fn create_entity_snapshot(&self, entity: &Entity, chain_id: &str) -> Result<EntitySnapshot> {
+        let client = self.conn().await?;
         let id = Self::new_id("snap");
         let now = Self::now_ms();
         let kind_str = entity.kind.as_str().to_string();
         let state_str = entity.state.as_str().to_string();
 
-        conn.execute(
-            "INSERT INTO entity_snapshots (id, entity_id, chain_id, name, kind, state, source, file_path, version_ns, intent, snapshot_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
-            &[
-                &id,
-                &entity.id,
-                &chain_id,
-                &entity.name,
-                &kind_str,
-                &state_str,
-                &entity.source,
-                &entity.file_path,
-                &entity.version_ns,
-                &entity.intent,
-                &now,
-            ],
-        )
-        .map_err(pg_err)?;
+        client
+            .execute(
+                "INSERT INTO entity_snapshots (id, entity_id, chain_id, name, kind, state, source, file_path, version_ns, intent, snapshot_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+                &[
+                    &id,
+                    &entity.id,
+                    &chain_id,
+                    &entity.name,
+                    &kind_str,
+                    &state_str,
+                    &entity.source,
+                    &entity.file_path,
+                    &entity.version_ns,
+                    &entity.intent,
+                    &now,
+                ],
+            )
+            .await
+            .map_err(pg_err)?;
 
         Ok(EntitySnapshot {
             id,
@@ -873,14 +935,15 @@ impl Storage for PostgresStorage {
         })
     }
 
-    fn get_entity_snapshots(&self, entity_id: &str) -> Result<Vec<EntitySnapshot>> {
-        let mut conn = self.conn()?;
-        let rows = conn
+    async fn get_entity_snapshots(&self, entity_id: &str) -> Result<Vec<EntitySnapshot>> {
+        let client = self.conn().await?;
+        let rows = client
             .query(
                 "SELECT id, entity_id, chain_id, name, kind, state, source, file_path, version_ns, intent, snapshot_at
                  FROM entity_snapshots WHERE entity_id = $1 ORDER BY snapshot_at DESC",
                 &[&entity_id],
             )
+            .await
             .map_err(pg_err)?;
 
         Ok(rows
@@ -907,28 +970,31 @@ impl Storage for PostgresStorage {
     // Embedding CRUD
     // ================================================================
 
-    fn upsert_embedding(&self, entity_id: &str, embedding: &[f32]) -> Result<()> {
-        let mut conn = self.conn()?;
+    async fn upsert_embedding(&self, entity_id: &str, embedding: &[f32]) -> Result<()> {
+        let client = self.conn().await?;
         let now = Self::now_ms();
         // pgvector expects a vector type — use pgvector crate's Vector type
         let vec = pgvector::Vector::from(embedding.to_vec());
-        conn.execute(
-            "INSERT INTO entity_embeddings (entity_id, embedding, updated_at)
-             VALUES ($1, $2, $3)
-             ON CONFLICT(entity_id) DO UPDATE SET embedding = $2, updated_at = $3",
-            &[&entity_id, &vec, &now],
-        )
-        .map_err(pg_err)?;
+        client
+            .execute(
+                "INSERT INTO entity_embeddings (entity_id, embedding, updated_at)
+                 VALUES ($1, $2, $3)
+                 ON CONFLICT(entity_id) DO UPDATE SET embedding = $2, updated_at = $3",
+                &[&entity_id, &vec, &now],
+            )
+            .await
+            .map_err(pg_err)?;
         Ok(())
     }
 
-    fn get_embedding(&self, entity_id: &str) -> Result<Option<Vec<f32>>> {
-        let mut conn = self.conn()?;
-        let rows = conn
+    async fn get_embedding(&self, entity_id: &str) -> Result<Option<Vec<f32>>> {
+        let client = self.conn().await?;
+        let rows = client
             .query(
                 "SELECT embedding FROM entity_embeddings WHERE entity_id = $1",
                 &[&entity_id],
             )
+            .await
             .map_err(pg_err)?;
 
         if rows.is_empty() {
@@ -939,13 +1005,14 @@ impl Storage for PostgresStorage {
         Ok(Some(vec.to_vec()))
     }
 
-    fn get_all_embeddings(&self) -> Result<Vec<(String, Vec<f32>)>> {
-        let mut conn = self.conn()?;
-        let rows = conn
+    async fn get_all_embeddings(&self) -> Result<Vec<(String, Vec<f32>)>> {
+        let client = self.conn().await?;
+        let rows = client
             .query(
                 "SELECT entity_id, embedding FROM entity_embeddings",
                 &[],
             )
+            .await
             .map_err(pg_err)?;
 
         Ok(rows
@@ -958,21 +1025,23 @@ impl Storage for PostgresStorage {
             .collect())
     }
 
-    fn delete_embedding(&self, entity_id: &str) -> Result<bool> {
-        let mut conn = self.conn()?;
-        let rows = conn
+    async fn delete_embedding(&self, entity_id: &str) -> Result<bool> {
+        let client = self.conn().await?;
+        let rows = client
             .execute(
                 "DELETE FROM entity_embeddings WHERE entity_id = $1",
                 &[&entity_id],
             )
+            .await
             .map_err(pg_err)?;
         Ok(rows > 0)
     }
 
-    fn count_embeddings(&self) -> Result<usize> {
-        let mut conn = self.conn()?;
-        let row = conn
+    async fn count_embeddings(&self) -> Result<usize> {
+        let client = self.conn().await?;
+        let row = client
             .query_one("SELECT COUNT(*) FROM entity_embeddings", &[])
+            .await
             .map_err(pg_err)?;
         let count: i64 = row.get(0);
         Ok(count as usize)
@@ -982,38 +1051,41 @@ impl Storage for PostgresStorage {
     // File Snapshot CRUD
     // ================================================================
 
-    fn upsert_file_snapshot(&self, snapshot: &FileSnapshot) -> Result<()> {
-        let mut conn = self.conn()?;
+    async fn upsert_file_snapshot(&self, snapshot: &FileSnapshot) -> Result<()> {
+        let client = self.conn().await?;
         let state_str = snapshot.state.as_str().to_string();
-        conn.execute(
-            "INSERT INTO file_snapshots (file_path, content, hash, preamble, state, generated, rendered_at, materialized_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-             ON CONFLICT(file_path) DO UPDATE SET
-                content = $2, hash = $3, preamble = $4, state = $5,
-                generated = $6, rendered_at = $7, materialized_at = $8",
-            &[
-                &snapshot.file_path,
-                &snapshot.content,
-                &snapshot.hash,
-                &snapshot.preamble,
-                &state_str,
-                &snapshot.generated,
-                &snapshot.rendered_at,
-                &snapshot.materialized_at,
-            ],
-        )
-        .map_err(pg_err)?;
+        client
+            .execute(
+                "INSERT INTO file_snapshots (file_path, content, hash, preamble, state, generated, rendered_at, materialized_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                 ON CONFLICT(file_path) DO UPDATE SET
+                    content = $2, hash = $3, preamble = $4, state = $5,
+                    generated = $6, rendered_at = $7, materialized_at = $8",
+                &[
+                    &snapshot.file_path,
+                    &snapshot.content,
+                    &snapshot.hash,
+                    &snapshot.preamble,
+                    &state_str,
+                    &snapshot.generated,
+                    &snapshot.rendered_at,
+                    &snapshot.materialized_at,
+                ],
+            )
+            .await
+            .map_err(pg_err)?;
         Ok(())
     }
 
-    fn get_file_snapshot(&self, file_path: &str) -> Result<Option<FileSnapshot>> {
-        let mut conn = self.conn()?;
-        let rows = conn
+    async fn get_file_snapshot(&self, file_path: &str) -> Result<Option<FileSnapshot>> {
+        let client = self.conn().await?;
+        let rows = client
             .query(
                 "SELECT file_path, content, hash, preamble, state, generated, rendered_at, materialized_at
                  FROM file_snapshots WHERE file_path = $1",
                 &[&file_path],
             )
+            .await
             .map_err(pg_err)?;
 
         if rows.is_empty() {
@@ -1023,47 +1095,59 @@ impl Storage for PostgresStorage {
         Ok(Some(row_to_file_snapshot(&rows[0])))
     }
 
-    fn list_file_snapshots(&self, state: Option<FileState>) -> Result<Vec<FileSnapshot>> {
-        let mut conn = self.conn()?;
+    async fn list_file_snapshots(&self, state: Option<FileState>) -> Result<Vec<FileSnapshot>> {
+        let client = self.conn().await?;
 
-        let (sql, rows) = if let Some(s) = state {
+        let rows = if let Some(s) = state {
             let state_str = s.as_str().to_string();
-            let sql = "SELECT file_path, content, hash, preamble, state, generated, rendered_at, materialized_at
-                       FROM file_snapshots WHERE state = $1 ORDER BY file_path";
-            (sql, conn.query(sql, &[&state_str]).map_err(pg_err)?)
+            client
+                .query(
+                    "SELECT file_path, content, hash, preamble, state, generated, rendered_at, materialized_at
+                     FROM file_snapshots WHERE state = $1 ORDER BY file_path",
+                    &[&state_str],
+                )
+                .await
+                .map_err(pg_err)?
         } else {
-            let sql = "SELECT file_path, content, hash, preamble, state, generated, rendered_at, materialized_at
-                       FROM file_snapshots ORDER BY file_path";
-            (sql, conn.query(sql, &[]).map_err(pg_err)?)
+            client
+                .query(
+                    "SELECT file_path, content, hash, preamble, state, generated, rendered_at, materialized_at
+                     FROM file_snapshots ORDER BY file_path",
+                    &[],
+                )
+                .await
+                .map_err(pg_err)?
         };
 
-        let _ = sql; // suppress unused warning
         Ok(rows.iter().map(row_to_file_snapshot).collect())
     }
 
-    fn update_file_snapshot_state(
+    async fn update_file_snapshot_state(
         &self,
         file_path: &str,
         state: FileState,
         materialized_at: Option<i64>,
     ) -> Result<()> {
-        let mut conn = self.conn()?;
+        let client = self.conn().await?;
         let state_str = state.as_str().to_string();
-        conn.execute(
-            "UPDATE file_snapshots SET state = $1, materialized_at = $2 WHERE file_path = $3",
-            &[&state_str, &materialized_at, &file_path],
-        )
-        .map_err(pg_err)?;
+        client
+            .execute(
+                "UPDATE file_snapshots SET state = $1, materialized_at = $2 WHERE file_path = $3",
+                &[&state_str, &materialized_at, &file_path],
+            )
+            .await
+            .map_err(pg_err)?;
         Ok(())
     }
 
-    fn delete_file_snapshot(&self, file_path: &str) -> Result<bool> {
-        let mut conn = self.conn()?;
-        let rows = conn
+    async fn delete_file_snapshot(&self, file_path: &str) -> Result<bool> {
+        let client = self.conn().await?;
+        let rows = client
             .execute(
                 "DELETE FROM file_snapshots WHERE file_path = $1",
                 &[&file_path],
             )
+            .await
             .map_err(pg_err)?;
         Ok(rows > 0)
     }
@@ -1072,13 +1156,13 @@ impl Storage for PostgresStorage {
     // Conflict Detection
     // ================================================================
 
-    fn detect_version_conflicts(
+    async fn detect_version_conflicts(
         &self,
         chain_id: &str,
         base_version: i64,
     ) -> Result<Vec<String>> {
-        let mut conn = self.conn()?;
-        let rows = conn
+        let client = self.conn().await?;
+        let rows = client
             .query(
                 "SELECT DISTINCT ce.entity_id FROM chains c
                  JOIN chain_entities ce ON ce.chain_id = c.id
@@ -1087,13 +1171,14 @@ impl Storage for PostgresStorage {
                    AND ce.entity_id IN (SELECT entity_id FROM chain_entities WHERE chain_id = $2)",
                 &[&base_version, &chain_id],
             )
+            .await
             .map_err(pg_err)?;
         Ok(rows.iter().map(|r| r.get(0)).collect())
     }
 
-    fn detect_active_conflicts(&self, chain_id: &str) -> Result<Vec<String>> {
-        let mut conn = self.conn()?;
-        let rows = conn
+    async fn detect_active_conflicts(&self, chain_id: &str) -> Result<Vec<String>> {
+        let client = self.conn().await?;
+        let rows = client
             .query(
                 "SELECT DISTINCT ce.entity_id FROM chains c
                  JOIN chain_entities ce ON ce.chain_id = c.id
@@ -1102,17 +1187,20 @@ impl Storage for PostgresStorage {
                    AND ce.entity_id IN (SELECT entity_id FROM chain_entities WHERE chain_id = $1)",
                 &[&chain_id],
             )
+            .await
             .map_err(pg_err)?;
         Ok(rows.iter().map(|r| r.get(0)).collect())
     }
 
-    fn update_chain_base_version(&self, chain_id: &str, new_base: i64) -> Result<()> {
-        let mut conn = self.conn()?;
-        conn.execute(
-            "UPDATE chains SET base_version = $1 WHERE id = $2",
-            &[&new_base, &chain_id],
-        )
-        .map_err(pg_err)?;
+    async fn update_chain_base_version(&self, chain_id: &str, new_base: i64) -> Result<()> {
+        let client = self.conn().await?;
+        client
+            .execute(
+                "UPDATE chains SET base_version = $1 WHERE id = $2",
+                &[&new_base, &chain_id],
+            )
+            .await
+            .map_err(pg_err)?;
         Ok(())
     }
 }
@@ -1121,7 +1209,7 @@ impl Storage for PostgresStorage {
 // Row conversion helpers
 // ================================================================
 
-fn row_to_entity(row: &postgres::Row) -> Entity {
+fn row_to_entity(row: &tokio_postgres::Row) -> Entity {
     Entity {
         id: row.get(0),
         name: row.get(1),
@@ -1139,7 +1227,7 @@ fn row_to_entity(row: &postgres::Row) -> Entity {
     }
 }
 
-fn row_to_relationship(row: &postgres::Row) -> Relationship {
+fn row_to_relationship(row: &tokio_postgres::Row) -> Relationship {
     let metadata_str: Option<String> = row.get(4);
     let metadata = metadata_str.and_then(|s| serde_json::from_str(&s).ok());
     Relationship {
@@ -1152,7 +1240,7 @@ fn row_to_relationship(row: &postgres::Row) -> Relationship {
     }
 }
 
-fn row_to_chain(row: &postgres::Row) -> Chain {
+fn row_to_chain(row: &tokio_postgres::Row) -> Chain {
     Chain {
         id: row.get(0),
         chain_type: ChainType::from_str(&row.get::<_, String>(1))
@@ -1168,7 +1256,7 @@ fn row_to_chain(row: &postgres::Row) -> Chain {
     }
 }
 
-fn row_to_file_snapshot(row: &postgres::Row) -> FileSnapshot {
+fn row_to_file_snapshot(row: &tokio_postgres::Row) -> FileSnapshot {
     FileSnapshot {
         file_path: row.get(0),
         content: row.get(1),
@@ -1181,7 +1269,7 @@ fn row_to_file_snapshot(row: &postgres::Row) -> FileSnapshot {
     }
 }
 
-/// Convert a postgres error to our error type.
-fn pg_err(e: postgres::Error) -> AivcsError {
+/// Convert a tokio-postgres error to our error type.
+fn pg_err(e: tokio_postgres::Error) -> AivcsError {
     AivcsError::PostgresDatabase(e.to_string())
 }

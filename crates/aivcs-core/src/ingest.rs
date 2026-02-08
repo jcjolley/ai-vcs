@@ -30,7 +30,7 @@ pub struct IngestMatch {
 ///
 /// This parses the file, matches parsed entities against the graph by name/kind,
 /// creates an auto-generated ingest chain, and updates the graph.
-pub fn ingest_file(
+pub async fn ingest_file(
     storage: &dyn Storage,
     project_root: &Path,
     file_path: &str,
@@ -45,7 +45,7 @@ pub fn ingest_file(
         )));
     }
 
-    let source = std::fs::read_to_string(&full_path)?;
+    let source = tokio::fs::read_to_string(&full_path).await?;
     let parse_result = parser.parse(&source, Path::new(file_path))?;
 
     // Create ingest chain (propagation type, auto-generated)
@@ -53,10 +53,10 @@ pub fn ingest_file(
         chain_type: ChainType::Propagation,
         name: format!("ingest:{}", file_path),
         author: None,
-    })?;
+    }).await?;
 
     // Transition to IMPLEMENT phase (propagation chains skip DEFINE/SPECIFY)
-    let chain = storage.update_chain_phase(&chain.id, ChainPhase::Implement)?;
+    let chain = storage.update_chain_phase(&chain.id, ChainPhase::Implement).await?;
 
     let mut matched = Vec::new();
     let mut new_entities = Vec::new();
@@ -70,12 +70,12 @@ pub fn ingest_file(
     } else {
         None
     };
-    let module_id = ensure_top_level_entity(storage, &module_name, file_path, file_entity_kind, file_source.as_deref(), force)?;
-    let _ = storage.add_chain_entity(&chain.id, &module_id);
+    let module_id = ensure_top_level_entity(storage, &module_name, file_path, file_entity_kind, file_source.as_deref(), force).await?;
+    let _ = storage.add_chain_entity(&chain.id, &module_id).await;
 
     for parsed in &parse_result.entities {
         // Try to match by name
-        let existing = storage.get_entity_by_name(&parsed.name, None)?;
+        let existing = storage.get_entity_by_name(&parsed.name, None).await?;
 
         match existing {
             Some(entity) => {
@@ -95,12 +95,12 @@ pub fn ingest_file(
                         update.state = Some(EntityState::Implemented);
                     }
 
-                    storage.update_entity(&entity.id, update)?;
+                    storage.update_entity(&entity.id, update).await?;
                     updated_entities.push(entity.name.clone());
                 }
 
                 // Track entity in chain
-                let _ = storage.add_chain_entity(&chain.id, &entity.id);
+                let _ = storage.add_chain_entity(&chain.id, &entity.id).await;
 
                 // Create Contains relationship from module to entity (if top-level)
                 if is_top_level_entity(parsed) {
@@ -110,7 +110,7 @@ pub fn ingest_file(
                         rel_type: RelationshipType::Contains,
                         ordinal: 0,
                         metadata: None,
-                    });
+                    }).await;
                 }
 
                 matched.push(IngestMatch {
@@ -130,7 +130,7 @@ pub fn ingest_file(
                     file_path: Some(file_path.to_string()),
                     version_ns: None,
                 intent: None,
-                })?;
+                }).await?;
 
                 // If force, transition to IMPLEMENTED
                 if force {
@@ -140,10 +140,10 @@ pub fn ingest_file(
                             state: Some(EntityState::Implemented),
                             ..Default::default()
                         },
-                    )?;
+                    ).await?;
                 }
 
-                let _ = storage.add_chain_entity(&chain.id, &new_entity.id);
+                let _ = storage.add_chain_entity(&chain.id, &new_entity.id).await;
 
                 // Create Contains relationship from module to entity (if top-level)
                 if is_top_level_entity(parsed) {
@@ -153,7 +153,7 @@ pub fn ingest_file(
                         rel_type: RelationshipType::Contains,
                         ordinal: 0,
                         metadata: None,
-                    });
+                    }).await;
                 }
 
                 new_entities.push(parsed.name.clone());
@@ -163,11 +163,11 @@ pub fn ingest_file(
         // Create Contains relationships for children (class/trait methods)
         if !parsed.children.is_empty() {
             // Get the parent entity ID (the class/trait)
-            let parent_entity = storage.get_entity_by_name(&parsed.name, None)?;
+            let parent_entity = storage.get_entity_by_name(&parsed.name, None).await?;
             if let Some(parent_ent) = parent_entity {
                 for (idx, child) in parsed.children.iter().enumerate() {
                     // Get or create child entity
-                    let child_entity = storage.get_entity_by_name(&child.name, None)?;
+                    let child_entity = storage.get_entity_by_name(&child.name, None).await?;
                     let child_id = match child_entity {
                         Some(ent) => ent.id,
                         None => {
@@ -180,7 +180,7 @@ pub fn ingest_file(
                                 file_path: Some(file_path.to_string()),
                                 version_ns: None,
                                 intent: None,
-                            })?;
+                            }).await?;
                             if force {
                                 storage.update_entity(
                                     &new_child.id,
@@ -188,7 +188,7 @@ pub fn ingest_file(
                                         state: Some(EntityState::Implemented),
                                         ..Default::default()
                                     },
-                                )?;
+                                ).await?;
                             }
                             new_child.id
                         }
@@ -201,7 +201,7 @@ pub fn ingest_file(
                         rel_type: RelationshipType::Contains,
                         ordinal: idx as i32,
                         metadata: None,
-                    });
+                    }).await;
                 }
             }
         }
@@ -216,7 +216,7 @@ pub fn ingest_file(
             let qualified_name = format!("{}.{}", module_name, export_info.name);
 
             // Look up the entity by its qualified name
-            if let Some(entity) = storage.get_entity_by_name(&qualified_name, None)? {
+            if let Some(entity) = storage.get_entity_by_name(&qualified_name, None).await? {
                 // Create Exports relationship from entity to module
                 let metadata = serde_json::json!({
                     "is_default": export_info.is_default,
@@ -231,7 +231,7 @@ pub fn ingest_file(
                 };
 
                 // Ignore duplicate relationship errors (entity may already have export relationship)
-                let _ = storage.create_relationship(&relationship);
+                let _ = storage.create_relationship(&relationship).await;
             }
             // If entity not found, skip silently (may be re-export or other edge case)
         }
@@ -257,7 +257,7 @@ pub fn ingest_file(
                 let qualified_name = format!("{}.{}", source_module_name, imported_name);
 
                 // Look up the entity by its qualified name
-                if let Some(imported_entity) = storage.get_entity_by_name(&qualified_name, None)? {
+                if let Some(imported_entity) = storage.get_entity_by_name(&qualified_name, None).await? {
                     // Create Imports relationship from importing module to imported entity
                     let metadata = serde_json::json!({
                         "source": import_info.source,
@@ -272,7 +272,7 @@ pub fn ingest_file(
                     };
 
                     // Ignore duplicate relationship errors and missing entities (external packages)
-                    let _ = storage.create_relationship(&relationship);
+                    let _ = storage.create_relationship(&relationship).await;
                 }
                 // If entity not found, skip silently (external package or not in graph)
             }
@@ -283,14 +283,14 @@ pub fn ingest_file(
     // Create implements/extends relationships (after all entities exist)
     // ================================================================
     for parsed in &parse_result.entities {
-        create_hierarchy_relationships(storage, parsed, &module_name)?;
+        create_hierarchy_relationships(storage, parsed, &module_name).await?;
     }
 
     // Commit the ingest chain
-    let _ = storage.update_chain_phase(&chain.id, ChainPhase::Committed);
+    let _ = storage.update_chain_phase(&chain.id, ChainPhase::Committed).await;
 
     // Resolve drift: re-render and update snapshot hash
-    resolve_drift(storage, project_root, file_path)?;
+    resolve_drift(storage, project_root, file_path).await?;
 
     Ok(IngestResult {
         file_path: file_path.to_string(),
@@ -317,7 +317,7 @@ pub struct IngestProjectResult {
 /// Uses `git ls-files` to discover tracked files, maps file extensions to parsers,
 /// and ingests each file. Non-code files (YAML, Terraform, Markdown, etc.) are
 /// tracked as File entities.
-pub fn ingest_project(
+pub async fn ingest_project(
     storage: &dyn Storage,
     project_root: &Path,
     force: bool,
@@ -336,7 +336,7 @@ pub fn ingest_project(
     for file_path in &files {
         let parser = parser_for_file(file_path);
 
-        match ingest_file(storage, project_root, file_path, parser.as_ref(), force) {
+        match ingest_file(storage, project_root, file_path, parser.as_ref(), force).await {
             Ok(file_result) => {
                 result.total_new_entities += file_result.new_entities.len();
                 result.total_updated_entities += file_result.updated_entities.len();
@@ -478,7 +478,7 @@ fn parser_for_file(file_path: &str) -> Box<dyn LanguageParser> {
 }
 
 /// Resolve drift for a file by re-rendering and updating the snapshot.
-fn resolve_drift(
+async fn resolve_drift(
     storage: &dyn Storage,
     project_root: &Path,
     file_path: &str,
@@ -489,7 +489,7 @@ fn resolve_drift(
     }
 
     // Read actual disk content and update snapshot hash
-    let disk_content = std::fs::read_to_string(&full_path)?;
+    let disk_content = tokio::fs::read_to_string(&full_path).await?;
     let hash = crate::render::snapshot::hash_content(&disk_content);
     let now = chrono::Utc::now().timestamp_millis();
 
@@ -504,19 +504,19 @@ fn resolve_drift(
         rendered_at: now,
         materialized_at: Some(now),
     };
-    storage.upsert_file_snapshot(&snapshot)?;
+    storage.upsert_file_snapshot(&snapshot).await?;
 
     Ok(())
 }
 
 /// Pre-commit drift check: returns list of drifted files.
 /// Used by commit pipeline to block commits when files are out of sync.
-pub fn check_pre_commit_drift(
+pub async fn check_pre_commit_drift(
     storage: &dyn Storage,
     project_root: &Path,
 ) -> Result<Vec<String>> {
     let mgr = SnapshotManager::new(storage, project_root);
-    let results = mgr.check_all_drift()?;
+    let results = mgr.check_all_drift().await?;
 
     let drifted: Vec<String> = results
         .iter()
@@ -529,7 +529,7 @@ pub fn check_pre_commit_drift(
 
 /// Ensure a top-level entity (Module or File) exists for the given file path.
 /// Returns the entity ID (existing or newly created).
-fn ensure_top_level_entity(
+async fn ensure_top_level_entity(
     storage: &dyn Storage,
     name: &str,
     file_path: &str,
@@ -538,7 +538,7 @@ fn ensure_top_level_entity(
     force: bool,
 ) -> Result<String> {
     // Check if entity already exists
-    if let Some(existing) = storage.get_entity_by_name(name, None)? {
+    if let Some(existing) = storage.get_entity_by_name(name, None).await? {
         // Update if source path or source content changed
         let path_changed = existing.file_path.as_deref() != Some(file_path);
         let source_changed = source.is_some() && existing.source.as_deref() != source;
@@ -550,7 +550,7 @@ fn ensure_top_level_entity(
             if source_changed {
                 update.source = Some(source.map(|s| s.to_string()));
             }
-            storage.update_entity(&existing.id, update)?;
+            storage.update_entity(&existing.id, update).await?;
         }
         return Ok(existing.id);
     }
@@ -564,7 +564,7 @@ fn ensure_top_level_entity(
         file_path: Some(file_path.to_string()),
         version_ns: None,
         intent: None,
-    })?;
+    }).await?;
 
     // If force, transition to IMPLEMENTED
     if force {
@@ -574,7 +574,7 @@ fn ensure_top_level_entity(
                 state: Some(EntityState::Implemented),
                 ..Default::default()
             },
-        )?;
+        ).await?;
     }
 
     Ok(entity.id)
@@ -610,13 +610,14 @@ fn resolve_import_source(source: &str) -> String {
 /// Create Implements and Extends relationships for a parsed entity.
 /// Resolves bare names (e.g., "User") to qualified names (e.g., "module.User")
 /// using the entity's module path. Skips silently if target entity not in graph.
-fn create_hierarchy_relationships(
-    storage: &dyn Storage,
-    parsed: &ParsedEntity,
-    module_name: &str,
-) -> Result<()> {
+fn create_hierarchy_relationships<'a>(
+    storage: &'a dyn Storage,
+    parsed: &'a ParsedEntity,
+    module_name: &'a str,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
+    Box::pin(async move {
     // Get the source entity from the graph
-    let source_entity = match storage.get_entity_by_name(&parsed.name, None)? {
+    let source_entity = match storage.get_entity_by_name(&parsed.name, None).await? {
         Some(e) => e,
         None => return Ok(()), // Entity not in graph, skip
     };
@@ -628,14 +629,14 @@ fn create_hierarchy_relationships(
     for (i, interface_name) in parsed.implements.iter().enumerate() {
         let target_name = format!("{}.{}", module_path, interface_name);
 
-        if let Some(target) = storage.get_entity_by_name(&target_name, None)? {
+        if let Some(target) = storage.get_entity_by_name(&target_name, None).await? {
             let _ = storage.create_relationship(&Relationship {
                 from_id: source_entity.id.clone(),
                 to_id: target.id.clone(),
                 rel_type: RelationshipType::Implements,
                 ordinal: i as i32,
                 metadata: None,
-            });
+            }).await;
         }
         // Skip silently if target not found (may be external interface)
     }
@@ -644,24 +645,25 @@ fn create_hierarchy_relationships(
     for (i, parent_name) in parsed.extends.iter().enumerate() {
         let target_name = format!("{}.{}", module_path, parent_name);
 
-        if let Some(target) = storage.get_entity_by_name(&target_name, None)? {
+        if let Some(target) = storage.get_entity_by_name(&target_name, None).await? {
             let _ = storage.create_relationship(&Relationship {
                 from_id: source_entity.id.clone(),
                 to_id: target.id.clone(),
                 rel_type: RelationshipType::Extends,
                 ordinal: i as i32,
                 metadata: None,
-            });
+            }).await;
         }
         // Skip silently if target not found (may be external class)
     }
 
     // Recurse into children (methods may also implement/extend)
     for child in &parsed.children {
-        create_hierarchy_relationships(storage, child, module_name)?;
+        create_hierarchy_relationships(storage, child, module_name).await?;
     }
 
     Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -669,15 +671,15 @@ mod tests {
     use super::*;
     use crate::parser::TypeScriptParser;
     use crate::render::TypeScriptRenderer;
-    use crate::storage::SqliteStorage;
+    use crate::storage::{SqliteStorage, Storage};
 
-    fn setup() -> SqliteStorage {
-        SqliteStorage::open_in_memory().unwrap()
+    async fn setup() -> SqliteStorage {
+        SqliteStorage::open_in_memory().await.unwrap()
     }
 
-    #[test]
-    fn test_ingest_new_entities() {
-        let db = setup();
+    #[tokio::test]
+    async fn test_ingest_new_entities() {
+        let db = setup().await;
         let parser = TypeScriptParser;
         let tmp = tempfile::tempdir().unwrap();
 
@@ -690,19 +692,19 @@ mod tests {
         )
         .unwrap();
 
-        let result = ingest_file(&db, tmp.path(), "src/math.ts", &parser, false).unwrap();
+        let result = ingest_file(&db, tmp.path(), "src/math.ts", &parser, false).await.unwrap();
         assert_eq!(result.new_entities.len(), 1);
         assert!(result.new_entities[0].contains("add"));
         assert_eq!(result.matched_entities.len(), 0);
 
         // Entity should be DEFINED (low confidence) since no --force
-        let entity = db.get_entity_by_name(&result.new_entities[0], None).unwrap().unwrap();
+        let entity = db.get_entity_by_name(&result.new_entities[0], None).await.unwrap().unwrap();
         assert_eq!(entity.state, EntityState::Defined);
     }
 
-    #[test]
-    fn test_ingest_new_entities_force() {
-        let db = setup();
+    #[tokio::test]
+    async fn test_ingest_new_entities_force() {
+        let db = setup().await;
         let parser = TypeScriptParser;
         let tmp = tempfile::tempdir().unwrap();
 
@@ -714,17 +716,17 @@ mod tests {
         )
         .unwrap();
 
-        let result = ingest_file(&db, tmp.path(), "src/math.ts", &parser, true).unwrap();
+        let result = ingest_file(&db, tmp.path(), "src/math.ts", &parser, true).await.unwrap();
         assert_eq!(result.new_entities.len(), 1);
 
         // Entity should be IMPLEMENTED with --force
-        let entity = db.get_entity_by_name(&result.new_entities[0], None).unwrap().unwrap();
+        let entity = db.get_entity_by_name(&result.new_entities[0], None).await.unwrap().unwrap();
         assert_eq!(entity.state, EntityState::Implemented);
     }
 
-    #[test]
-    fn test_ingest_updates_existing_entity() {
-        let db = setup();
+    #[tokio::test]
+    async fn test_ingest_updates_existing_entity() {
+        let db = setup().await;
         let parser = TypeScriptParser;
         let tmp = tempfile::tempdir().unwrap();
 
@@ -739,6 +741,7 @@ mod tests {
                 version_ns: None,
                 intent: None,
             })
+            .await
             .unwrap();
         db.update_entity(
             &existing.id,
@@ -747,6 +750,7 @@ mod tests {
                 ..Default::default()
             },
         )
+        .await
         .unwrap();
 
         // Write updated file
@@ -758,15 +762,15 @@ mod tests {
         )
         .unwrap();
 
-        let result = ingest_file(&db, tmp.path(), "src/math.ts", &parser, false).unwrap();
+        let result = ingest_file(&db, tmp.path(), "src/math.ts", &parser, false).await.unwrap();
         assert_eq!(result.updated_entities.len(), 1);
         assert_eq!(result.matched_entities.len(), 1);
         assert!(result.matched_entities[0].source_changed);
     }
 
-    #[test]
-    fn test_ingest_resolves_drift() {
-        let db = setup();
+    #[tokio::test]
+    async fn test_ingest_resolves_drift() {
+        let db = setup().await;
         let parser = TypeScriptParser;
         let renderer = TypeScriptRenderer;
         let tmp = tempfile::tempdir().unwrap();
@@ -782,6 +786,7 @@ mod tests {
                 version_ns: None,
                 intent: None,
             })
+            .await
             .unwrap();
         db.update_entity(
             &entity.id,
@@ -790,11 +795,12 @@ mod tests {
                 ..Default::default()
             },
         )
+        .await
         .unwrap();
 
         let mgr = SnapshotManager::new(&db, tmp.path());
-        mgr.render_file("src/math.ts", &renderer, None, &[]).unwrap();
-        mgr.materialize("src/math.ts").unwrap();
+        mgr.render_file("src/math.ts", &renderer, None, &[]).await.unwrap();
+        mgr.materialize("src/math.ts").await.unwrap();
 
         // Modify file externally
         std::fs::write(
@@ -804,28 +810,28 @@ mod tests {
         .unwrap();
 
         // Verify drift exists
-        let drift = mgr.check_drift("src/math.ts").unwrap();
+        let drift = mgr.check_drift("src/math.ts").await.unwrap();
         assert_eq!(drift.status, crate::render::DriftStatus::Drifted);
 
         // Ingest should resolve drift
-        ingest_file(&db, tmp.path(), "src/math.ts", &parser, true).unwrap();
+        ingest_file(&db, tmp.path(), "src/math.ts", &parser, true).await.unwrap();
 
         // Snapshot should now match disk
-        let snapshot = db.get_file_snapshot("src/math.ts").unwrap().unwrap();
+        let snapshot = db.get_file_snapshot("src/math.ts").await.unwrap().unwrap();
         assert_eq!(snapshot.state, FileState::Materialized);
     }
 
-    #[test]
-    fn test_pre_commit_drift_check_clean() {
-        let db = setup();
+    #[tokio::test]
+    async fn test_pre_commit_drift_check_clean() {
+        let db = setup().await;
         let tmp = tempfile::tempdir().unwrap();
-        let drifted = check_pre_commit_drift(&db, tmp.path()).unwrap();
+        let drifted = check_pre_commit_drift(&db, tmp.path()).await.unwrap();
         assert!(drifted.is_empty());
     }
 
-    #[test]
-    fn test_ingest_creates_module_entity() {
-        let db = setup();
+    #[tokio::test]
+    async fn test_ingest_creates_module_entity() {
+        let db = setup().await;
         let parser = TypeScriptParser;
         let tmp = tempfile::tempdir().unwrap();
 
@@ -837,17 +843,17 @@ mod tests {
         )
         .unwrap();
 
-        ingest_file(&db, tmp.path(), "src/math.ts", &parser, false).unwrap();
+        ingest_file(&db, tmp.path(), "src/math.ts", &parser, false).await.unwrap();
 
         // Verify module entity exists
-        let module = db.get_entity_by_name("math", None).unwrap().unwrap();
+        let module = db.get_entity_by_name("math", None).await.unwrap().unwrap();
         assert_eq!(module.kind, EntityKind::Module);
         assert_eq!(module.file_path, Some("src/math.ts".to_string()));
     }
 
-    #[test]
-    fn test_ingest_creates_contains_for_top_level() {
-        let db = setup();
+    #[tokio::test]
+    async fn test_ingest_creates_contains_for_top_level() {
+        let db = setup().await;
         let parser = TypeScriptParser;
         let tmp = tempfile::tempdir().unwrap();
 
@@ -859,13 +865,13 @@ mod tests {
         )
         .unwrap();
 
-        ingest_file(&db, tmp.path(), "src/utils.ts", &parser, false).unwrap();
+        ingest_file(&db, tmp.path(), "src/utils.ts", &parser, false).await.unwrap();
 
         // Get module entity
-        let module = db.get_entity_by_name("utils", None).unwrap().unwrap();
+        let module = db.get_entity_by_name("utils", None).await.unwrap().unwrap();
 
         // Check Contains relationships from module
-        let rels = db.get_relationships_from(&module.id).unwrap();
+        let rels = db.get_relationships_from(&module.id).await.unwrap();
         let contains_rels: Vec<_> = rels
             .iter()
             .filter(|r| r.rel_type == RelationshipType::Contains)
@@ -875,9 +881,9 @@ mod tests {
         assert_eq!(contains_rels.len(), 2);
     }
 
-    #[test]
-    fn test_ingest_creates_contains_for_class_methods() {
-        let db = setup();
+    #[tokio::test]
+    async fn test_ingest_creates_contains_for_class_methods() {
+        let db = setup().await;
         let parser = TypeScriptParser;
         let tmp = tempfile::tempdir().unwrap();
 
@@ -889,13 +895,13 @@ mod tests {
         )
         .unwrap();
 
-        ingest_file(&db, tmp.path(), "src/class.ts", &parser, false).unwrap();
+        ingest_file(&db, tmp.path(), "src/class.ts", &parser, false).await.unwrap();
 
         // Get class entity
-        let class_entity = db.get_entity_by_name("class.MyClass", None).unwrap().unwrap();
+        let class_entity = db.get_entity_by_name("class.MyClass", None).await.unwrap().unwrap();
 
         // Check Contains relationships from class
-        let rels = db.get_relationships_from(&class_entity.id).unwrap();
+        let rels = db.get_relationships_from(&class_entity.id).await.unwrap();
         let contains_rels: Vec<_> = rels
             .iter()
             .filter(|r| r.rel_type == RelationshipType::Contains)
@@ -905,9 +911,9 @@ mod tests {
         assert_eq!(contains_rels.len(), 2);
     }
 
-    #[test]
-    fn test_ingest_module_idempotent() {
-        let db = setup();
+    #[tokio::test]
+    async fn test_ingest_module_idempotent() {
+        let db = setup().await;
         let parser = TypeScriptParser;
         let tmp = tempfile::tempdir().unwrap();
 
@@ -920,20 +926,20 @@ mod tests {
         .unwrap();
 
         // Ingest twice
-        ingest_file(&db, tmp.path(), "src/test.ts", &parser, false).unwrap();
-        ingest_file(&db, tmp.path(), "src/test.ts", &parser, false).unwrap();
+        ingest_file(&db, tmp.path(), "src/test.ts", &parser, false).await.unwrap();
+        ingest_file(&db, tmp.path(), "src/test.ts", &parser, false).await.unwrap();
 
         // Should only have one module entity
-        let modules = db.list_entities(Some(EntityKind::Module), None, None).unwrap();
+        let modules = db.list_entities(Some(EntityKind::Module), None, None).await.unwrap();
         let test_modules: Vec<_> = modules.iter().filter(|m| m.name == "test").collect();
         assert_eq!(test_modules.len(), 1);
 
         // Get module and function entities
-        let module = db.get_entity_by_name("test", None).unwrap().unwrap();
-        let function = db.get_entity_by_name("test.test", None).unwrap().unwrap();
+        let module = db.get_entity_by_name("test", None).await.unwrap().unwrap();
+        let function = db.get_entity_by_name("test.test", None).await.unwrap().unwrap();
 
         // Check Contains relationships - should only have one
-        let rels = db.get_relationships_from(&module.id).unwrap();
+        let rels = db.get_relationships_from(&module.id).await.unwrap();
         let contains_rels: Vec<_> = rels
             .iter()
             .filter(|r| r.rel_type == RelationshipType::Contains && r.to_id == function.id)
@@ -944,9 +950,9 @@ mod tests {
         assert!(!contains_rels.is_empty());
     }
 
-    #[test]
-    fn test_ingest_creates_export_relationships() {
-        let db = setup();
+    #[tokio::test]
+    async fn test_ingest_creates_export_relationships() {
+        let db = setup().await;
         let parser = TypeScriptParser;
         let tmp = tempfile::tempdir().unwrap();
 
@@ -959,35 +965,35 @@ mod tests {
         )
         .unwrap();
 
-        let result = ingest_file(&db, tmp.path(), "src/math.ts", &parser, false).unwrap();
+        let result = ingest_file(&db, tmp.path(), "src/math.ts", &parser, false).await.unwrap();
 
         // Both functions should be created
         assert_eq!(result.new_entities.len(), 2);
 
         // Get the exported function entity
-        let add_entity = db.get_entity_by_name("math.add", None).unwrap().unwrap();
+        let add_entity = db.get_entity_by_name("math.add", None).await.unwrap().unwrap();
 
         // Check that exported function has an Exports relationship
-        let add_rels = db.get_relationships_from(&add_entity.id).unwrap();
+        let add_rels = db.get_relationships_from(&add_entity.id).await.unwrap();
         let export_rels: Vec<_> = add_rels.iter()
             .filter(|r| r.rel_type == RelationshipType::Exports)
             .collect();
         assert_eq!(export_rels.len(), 1, "Exported function should have one Exports relationship");
 
         // Get the non-exported function entity
-        let subtract_entity = db.get_entity_by_name("math.subtract", None).unwrap().unwrap();
+        let subtract_entity = db.get_entity_by_name("math.subtract", None).await.unwrap().unwrap();
 
         // Check that non-exported function has NO Exports relationship
-        let subtract_rels = db.get_relationships_from(&subtract_entity.id).unwrap();
+        let subtract_rels = db.get_relationships_from(&subtract_entity.id).await.unwrap();
         let export_rels: Vec<_> = subtract_rels.iter()
             .filter(|r| r.rel_type == RelationshipType::Exports)
             .collect();
         assert_eq!(export_rels.len(), 0, "Non-exported function should have no Exports relationship");
     }
 
-    #[test]
-    fn test_ingest_default_export_metadata() {
-        let db = setup();
+    #[tokio::test]
+    async fn test_ingest_default_export_metadata() {
+        let db = setup().await;
         let parser = TypeScriptParser;
         let tmp = tempfile::tempdir().unwrap();
 
@@ -1000,13 +1006,13 @@ mod tests {
         )
         .unwrap();
 
-        ingest_file(&db, tmp.path(), "src/utils.ts", &parser, false).unwrap();
+        ingest_file(&db, tmp.path(), "src/utils.ts", &parser, false).await.unwrap();
 
         // Get the exported function entity
-        let main_entity = db.get_entity_by_name("utils.main", None).unwrap().unwrap();
+        let main_entity = db.get_entity_by_name("utils.main", None).await.unwrap().unwrap();
 
         // Check that it has an Exports relationship with is_default metadata
-        let main_rels = db.get_relationships_from(&main_entity.id).unwrap();
+        let main_rels = db.get_relationships_from(&main_entity.id).await.unwrap();
         let export_rels: Vec<_> = main_rels.iter()
             .filter(|r| r.rel_type == RelationshipType::Exports)
             .collect();
@@ -1017,9 +1023,9 @@ mod tests {
         assert_eq!(metadata["is_default"], true, "Default export should have is_default: true in metadata");
     }
 
-    #[test]
-    fn test_resolve_imports_creates_relationships() {
-        let db = setup();
+    #[tokio::test]
+    async fn test_resolve_imports_creates_relationships() {
+        let db = setup().await;
         let parser = TypeScriptParser;
         let tmp = tempfile::tempdir().unwrap();
 
@@ -1042,19 +1048,19 @@ mod tests {
         .unwrap();
 
         // Ingest math.ts first
-        ingest_file(&db, tmp.path(), "src/math.ts", &parser, false).unwrap();
+        ingest_file(&db, tmp.path(), "src/math.ts", &parser, false).await.unwrap();
 
         // Ingest main.ts
-        ingest_file(&db, tmp.path(), "src/main.ts", &parser, false).unwrap();
+        ingest_file(&db, tmp.path(), "src/main.ts", &parser, false).await.unwrap();
 
         // Get the main module
-        let main_module = db.get_entity_by_name("main", None).unwrap().unwrap();
+        let main_module = db.get_entity_by_name("main", None).await.unwrap().unwrap();
 
         // Get the math.add entity
-        let add_entity = db.get_entity_by_name("math.add", None).unwrap().unwrap();
+        let add_entity = db.get_entity_by_name("math.add", None).await.unwrap().unwrap();
 
         // Verify Imports relationship exists from main module to math.add entity
-        let main_rels = db.get_relationships_from(&main_module.id).unwrap();
+        let main_rels = db.get_relationships_from(&main_module.id).await.unwrap();
         let import_rels: Vec<_> = main_rels.iter()
             .filter(|r| r.rel_type == RelationshipType::Imports && r.to_id == add_entity.id)
             .collect();
@@ -1066,9 +1072,9 @@ mod tests {
         assert_eq!(metadata["source"], "./math", "Import metadata should contain source path");
     }
 
-    #[test]
-    fn test_resolve_imports_skips_external() {
-        let db = setup();
+    #[tokio::test]
+    async fn test_resolve_imports_skips_external() {
+        let db = setup().await;
         let parser = TypeScriptParser;
         let tmp = tempfile::tempdir().unwrap();
 
@@ -1084,14 +1090,14 @@ mod tests {
         .unwrap();
 
         // Ingest should succeed without error
-        let result = ingest_file(&db, tmp.path(), "src/app.ts", &parser, false);
+        let result = ingest_file(&db, tmp.path(), "src/app.ts", &parser, false).await;
         assert!(result.is_ok(), "Ingesting file with external import should succeed");
 
         // Get the app module
-        let app_module = db.get_entity_by_name("app", None).unwrap().unwrap();
+        let app_module = db.get_entity_by_name("app", None).await.unwrap().unwrap();
 
         // Check that no Imports relationships were created (express is external)
-        let app_rels = db.get_relationships_from(&app_module.id).unwrap();
+        let app_rels = db.get_relationships_from(&app_module.id).await.unwrap();
         let import_rels: Vec<_> = app_rels.iter()
             .filter(|r| r.rel_type == RelationshipType::Imports)
             .collect();
@@ -1099,9 +1105,9 @@ mod tests {
         assert_eq!(import_rels.len(), 0, "Should have no Imports relationships for external packages");
     }
 
-    #[test]
-    fn test_resolve_imports_idempotent() {
-        let db = setup();
+    #[tokio::test]
+    async fn test_resolve_imports_idempotent() {
+        let db = setup().await;
         let parser = TypeScriptParser;
         let tmp = tempfile::tempdir().unwrap();
 
@@ -1124,18 +1130,18 @@ mod tests {
         .unwrap();
 
         // Ingest both files
-        ingest_file(&db, tmp.path(), "src/math.ts", &parser, false).unwrap();
-        ingest_file(&db, tmp.path(), "src/main.ts", &parser, false).unwrap();
+        ingest_file(&db, tmp.path(), "src/math.ts", &parser, false).await.unwrap();
+        ingest_file(&db, tmp.path(), "src/main.ts", &parser, false).await.unwrap();
 
         // Ingest main.ts again
-        ingest_file(&db, tmp.path(), "src/main.ts", &parser, false).unwrap();
+        ingest_file(&db, tmp.path(), "src/main.ts", &parser, false).await.unwrap();
 
         // Get the main module and math.add entity
-        let main_module = db.get_entity_by_name("main", None).unwrap().unwrap();
-        let add_entity = db.get_entity_by_name("math.add", None).unwrap().unwrap();
+        let main_module = db.get_entity_by_name("main", None).await.unwrap().unwrap();
+        let add_entity = db.get_entity_by_name("math.add", None).await.unwrap().unwrap();
 
         // Check Imports relationships - should handle duplicates gracefully
-        let main_rels = db.get_relationships_from(&main_module.id).unwrap();
+        let main_rels = db.get_relationships_from(&main_module.id).await.unwrap();
         let import_rels: Vec<_> = main_rels.iter()
             .filter(|r| r.rel_type == RelationshipType::Imports && r.to_id == add_entity.id)
             .collect();
@@ -1144,9 +1150,9 @@ mod tests {
         assert!(!import_rels.is_empty(), "Should have at least one Imports relationship");
     }
 
-    #[test]
-    fn test_ingest_creates_implements_relationships() {
-        let db = setup();
+    #[tokio::test]
+    async fn test_ingest_creates_implements_relationships() {
+        let db = setup().await;
         let parser = TypeScriptParser;
         let tmp = tempfile::tempdir().unwrap();
 
@@ -1165,13 +1171,13 @@ class Circle implements Drawable {
         )
         .unwrap();
 
-        ingest_file(&db, tmp.path(), "src/shapes.ts", &parser, false).unwrap();
+        ingest_file(&db, tmp.path(), "src/shapes.ts", &parser, false).await.unwrap();
 
         // Get Circle entity
-        let circle = db.get_entity_by_name("shapes.Circle", None).unwrap().unwrap();
+        let circle = db.get_entity_by_name("shapes.Circle", None).await.unwrap().unwrap();
 
         // Check Implements relationship
-        let rels = db.get_relationships_from(&circle.id).unwrap();
+        let rels = db.get_relationships_from(&circle.id).await.unwrap();
         let impl_rels: Vec<_> = rels
             .iter()
             .filter(|r| r.rel_type == RelationshipType::Implements)
@@ -1180,13 +1186,13 @@ class Circle implements Drawable {
         assert_eq!(impl_rels.len(), 1, "Circle should implement Drawable");
 
         // Verify it points to the Drawable entity
-        let drawable = db.get_entity_by_name("shapes.Drawable", None).unwrap().unwrap();
+        let drawable = db.get_entity_by_name("shapes.Drawable", None).await.unwrap().unwrap();
         assert_eq!(impl_rels[0].to_id, drawable.id);
     }
 
-    #[test]
-    fn test_ingest_creates_extends_relationships() {
-        let db = setup();
+    #[tokio::test]
+    async fn test_ingest_creates_extends_relationships() {
+        let db = setup().await;
         let parser = TypeScriptParser;
         let tmp = tempfile::tempdir().unwrap();
 
@@ -1205,13 +1211,13 @@ class Admin extends User {
         )
         .unwrap();
 
-        ingest_file(&db, tmp.path(), "src/users.ts", &parser, false).unwrap();
+        ingest_file(&db, tmp.path(), "src/users.ts", &parser, false).await.unwrap();
 
         // Get Admin entity
-        let admin = db.get_entity_by_name("users.Admin", None).unwrap().unwrap();
+        let admin = db.get_entity_by_name("users.Admin", None).await.unwrap().unwrap();
 
         // Check Extends relationship
-        let rels = db.get_relationships_from(&admin.id).unwrap();
+        let rels = db.get_relationships_from(&admin.id).await.unwrap();
         let ext_rels: Vec<_> = rels
             .iter()
             .filter(|r| r.rel_type == RelationshipType::Extends)
@@ -1220,13 +1226,13 @@ class Admin extends User {
         assert_eq!(ext_rels.len(), 1, "Admin should extend User");
 
         // Verify it points to the User entity
-        let user = db.get_entity_by_name("users.User", None).unwrap().unwrap();
+        let user = db.get_entity_by_name("users.User", None).await.unwrap().unwrap();
         assert_eq!(ext_rels[0].to_id, user.id);
     }
 
-    #[test]
-    fn test_ingest_skips_external_implements() {
-        let db = setup();
+    #[tokio::test]
+    async fn test_ingest_skips_external_implements() {
+        let db = setup().await;
         let parser = TypeScriptParser;
         let tmp = tempfile::tempdir().unwrap();
 
@@ -1242,14 +1248,14 @@ class Admin extends User {
         .unwrap();
 
         // Should succeed without error even though ExternalInterface doesn't exist
-        let result = ingest_file(&db, tmp.path(), "src/handler.ts", &parser, false);
+        let result = ingest_file(&db, tmp.path(), "src/handler.ts", &parser, false).await;
         assert!(result.is_ok());
 
         // Get MyHandler entity
-        let handler = db.get_entity_by_name("handler.MyHandler", None).unwrap().unwrap();
+        let handler = db.get_entity_by_name("handler.MyHandler", None).await.unwrap().unwrap();
 
         // Should have no Implements relationships (target doesn't exist)
-        let rels = db.get_relationships_from(&handler.id).unwrap();
+        let rels = db.get_relationships_from(&handler.id).await.unwrap();
         let impl_rels: Vec<_> = rels
             .iter()
             .filter(|r| r.rel_type == RelationshipType::Implements)
@@ -1257,9 +1263,9 @@ class Admin extends User {
         assert_eq!(impl_rels.len(), 0);
     }
 
-    #[test]
-    fn test_ingest_plain_file_creates_file_entity() {
-        let db = setup();
+    #[tokio::test]
+    async fn test_ingest_plain_file_creates_file_entity() {
+        let db = setup().await;
         let parser = crate::parser::PlainParser;
         let tmp = tempfile::tempdir().unwrap();
 
@@ -1269,13 +1275,13 @@ class Admin extends User {
         )
         .unwrap();
 
-        let result = ingest_file(&db, tmp.path(), "config.yaml", &parser, false).unwrap();
+        let result = ingest_file(&db, tmp.path(), "config.yaml", &parser, false).await.unwrap();
 
         // No child entities — plain parser extracts nothing
         assert!(result.new_entities.is_empty());
 
         // But the File entity should exist
-        let file_entity = db.get_entity_by_name("config", None).unwrap().unwrap();
+        let file_entity = db.get_entity_by_name("config", None).await.unwrap().unwrap();
         assert_eq!(file_entity.kind, EntityKind::File);
         assert_eq!(file_entity.file_path, Some("config.yaml".to_string()));
 
@@ -1284,30 +1290,30 @@ class Admin extends User {
         assert!(file_entity.source.unwrap().contains("database:"));
     }
 
-    #[test]
-    fn test_ingest_plain_file_updates_source_on_reingest() {
-        let db = setup();
+    #[tokio::test]
+    async fn test_ingest_plain_file_updates_source_on_reingest() {
+        let db = setup().await;
         let parser = crate::parser::PlainParser;
         let tmp = tempfile::tempdir().unwrap();
 
         // Initial content
         std::fs::write(tmp.path().join("config.yaml"), "version: 1\n").unwrap();
-        ingest_file(&db, tmp.path(), "config.yaml", &parser, false).unwrap();
+        ingest_file(&db, tmp.path(), "config.yaml", &parser, false).await.unwrap();
 
-        let entity_v1 = db.get_entity_by_name("config", None).unwrap().unwrap();
+        let entity_v1 = db.get_entity_by_name("config", None).await.unwrap().unwrap();
         assert!(entity_v1.source.as_ref().unwrap().contains("version: 1"));
 
         // Update content
         std::fs::write(tmp.path().join("config.yaml"), "version: 2\n").unwrap();
-        ingest_file(&db, tmp.path(), "config.yaml", &parser, false).unwrap();
+        ingest_file(&db, tmp.path(), "config.yaml", &parser, false).await.unwrap();
 
-        let entity_v2 = db.get_entity_by_name("config", None).unwrap().unwrap();
+        let entity_v2 = db.get_entity_by_name("config", None).await.unwrap().unwrap();
         assert!(entity_v2.source.as_ref().unwrap().contains("version: 2"));
     }
 
-    #[test]
-    fn test_ingest_project_discovers_and_ingests_files() {
-        let db = setup();
+    #[tokio::test]
+    async fn test_ingest_project_discovers_and_ingests_files() {
+        let db = setup().await;
         let tmp = tempfile::tempdir().unwrap();
 
         // Initialize a git repo so git ls-files works
@@ -1358,24 +1364,24 @@ class Admin extends User {
         assert_eq!(yaml_parser.file_entity_kind(), EntityKind::File);
 
         // Ingest both files
-        ingest_file(&db, tmp.path(), "src/math.ts", ts_parser.as_ref(), false).unwrap();
-        ingest_file(&db, tmp.path(), "config.yaml", yaml_parser.as_ref(), false).unwrap();
+        ingest_file(&db, tmp.path(), "src/math.ts", ts_parser.as_ref(), false).await.unwrap();
+        ingest_file(&db, tmp.path(), "config.yaml", yaml_parser.as_ref(), false).await.unwrap();
 
         // Verify: math module exists with child entity
-        let math_module = db.get_entity_by_name("math", None).unwrap().unwrap();
+        let math_module = db.get_entity_by_name("math", None).await.unwrap().unwrap();
         assert_eq!(math_module.kind, EntityKind::Module);
 
-        let add_fn = db.get_entity_by_name("math.add", None).unwrap().unwrap();
+        let add_fn = db.get_entity_by_name("math.add", None).await.unwrap().unwrap();
         assert_eq!(add_fn.kind, EntityKind::Function);
 
         // Verify: config file entity exists
-        let config = db.get_entity_by_name("config", None).unwrap().unwrap();
+        let config = db.get_entity_by_name("config", None).await.unwrap().unwrap();
         assert_eq!(config.kind, EntityKind::File);
         assert!(config.source.is_some());
     }
 
-    #[test]
-    fn test_is_excluded_file() {
+    #[tokio::test]
+    async fn test_is_excluded_file() {
         // Binary files
         assert!(is_excluded_file("image.png"));
         assert!(is_excluded_file("fonts/roboto.woff2"));
@@ -1394,8 +1400,8 @@ class Admin extends User {
         assert!(!is_excluded_file("README.md"));
     }
 
-    #[test]
-    fn test_parser_for_file() {
+    #[tokio::test]
+    async fn test_parser_for_file() {
         assert_eq!(parser_for_file("src/app.ts").language_id(), "typescript");
         assert_eq!(parser_for_file("component.tsx").language_id(), "typescript");
         assert_eq!(parser_for_file("src/lib.rs").language_id(), "rust");

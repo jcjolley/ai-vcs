@@ -26,13 +26,13 @@ impl<'a> SemanticSearch<'a> {
     }
 
     /// Search for entities semantically similar to the query text.
-    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchResult>> {
+    pub async fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchResult>> {
         let query_embedding = self.backend.generate(query)?;
-        self.search_by_vector(&query_embedding, limit)
+        self.search_by_vector(&query_embedding, limit).await
     }
 
     /// Search using a pre-computed query vector.
-    pub fn search_by_vector(
+    pub async fn search_by_vector(
         &self,
         query_vec: &[f32],
         limit: usize,
@@ -46,7 +46,7 @@ impl<'a> SemanticSearch<'a> {
         }
 
         // Load all embeddings from storage
-        let all_embeddings = self.storage.get_all_embeddings()?;
+        let all_embeddings = self.storage.get_all_embeddings().await?;
 
         // Compute cosine similarity for each
         let mut scored: Vec<(String, f32)> = all_embeddings
@@ -68,7 +68,7 @@ impl<'a> SemanticSearch<'a> {
         // Fetch entities
         let mut results = Vec::with_capacity(scored.len());
         for (entity_id, score) in scored {
-            if let Some(entity) = self.storage.get_entity(&entity_id)? {
+            if let Some(entity) = self.storage.get_entity(&entity_id).await? {
                 results.push(SearchResult { entity, score });
             }
         }
@@ -77,13 +77,13 @@ impl<'a> SemanticSearch<'a> {
     }
 
     /// Store or update an embedding for an entity.
-    pub fn store_embedding(&self, entity_id: &str, text: &str) -> Result<()> {
+    pub async fn store_embedding(&self, entity_id: &str, text: &str) -> Result<()> {
         let embedding = self.backend.generate(text)?;
-        self.storage.upsert_embedding(entity_id, &embedding)
+        self.storage.upsert_embedding(entity_id, &embedding).await
     }
 
     /// Store embeddings for multiple entities at once (batch).
-    pub fn store_embeddings_batch(
+    pub async fn store_embeddings_batch(
         &self,
         items: &[(&str, &str)], // (entity_id, text)
     ) -> Result<()> {
@@ -91,15 +91,15 @@ impl<'a> SemanticSearch<'a> {
         let embeddings = self.backend.generate_batch(&texts)?;
 
         for ((entity_id, _), embedding) in items.iter().zip(embeddings.iter()) {
-            self.storage.upsert_embedding(entity_id, embedding)?;
+            self.storage.upsert_embedding(entity_id, embedding).await?;
         }
 
         Ok(())
     }
 
     /// Delete an entity's embedding.
-    pub fn delete_embedding(&self, entity_id: &str) -> Result<bool> {
-        self.storage.delete_embedding(entity_id)
+    pub async fn delete_embedding(&self, entity_id: &str) -> Result<bool> {
+        self.storage.delete_embedding(entity_id).await
     }
 }
 

@@ -1,16 +1,13 @@
-use std::path::Path;
-
-use aivcs_core::error::Result;
 use aivcs_core::graph::*;
 use aivcs_core::model::*;
-use aivcs_core::parser::{LanguageParser, TypeScriptParser};
-use aivcs_core::storage::SqliteStorage;
+use aivcs_core::parser::TypeScriptParser;
+use aivcs_core::storage::{SqliteStorage, Storage};
 
-fn setup() -> SqliteStorage {
-    SqliteStorage::open_in_memory().unwrap()
+async fn setup() -> SqliteStorage {
+    SqliteStorage::open_in_memory().await.unwrap()
 }
 
-fn create_entity(db: &SqliteStorage, name: &str, kind: EntityKind) -> Entity {
+async fn create_entity(db: &SqliteStorage, name: &str, kind: EntityKind) -> Entity {
     db.create_entity(EntityInput {
         name: name.into(),
         kind,
@@ -20,10 +17,11 @@ fn create_entity(db: &SqliteStorage, name: &str, kind: EntityKind) -> Entity {
         version_ns: None,
         intent: None,
     })
+    .await
     .unwrap()
 }
 
-fn link(db: &SqliteStorage, from: &str, to: &str, rel_type: RelationshipType) {
+async fn link(db: &SqliteStorage, from: &str, to: &str, rel_type: RelationshipType) {
     db.create_relationship(&Relationship {
         from_id: from.into(),
         to_id: to.into(),
@@ -31,6 +29,7 @@ fn link(db: &SqliteStorage, from: &str, to: &str, rel_type: RelationshipType) {
         ordinal: 0,
         metadata: None,
     })
+    .await
     .unwrap();
 }
 
@@ -38,19 +37,20 @@ fn link(db: &SqliteStorage, from: &str, to: &str, rel_type: RelationshipType) {
 // Graph Traversal
 // ================================================================
 
-#[test]
-fn test_traverse_outgoing() {
-    let db = setup();
-    let a = create_entity(&db, "a", EntityKind::Function);
-    let b = create_entity(&db, "b", EntityKind::Function);
-    let c = create_entity(&db, "c", EntityKind::Function);
+#[tokio::test]
+async fn test_traverse_outgoing() {
+    let db = setup().await;
+    let a = create_entity(&db, "a", EntityKind::Function).await;
+    let b = create_entity(&db, "b", EntityKind::Function).await;
+    let c = create_entity(&db, "c", EntityKind::Function).await;
 
-    link(&db, &a.id, &b.id, RelationshipType::Calls);
-    link(&db, &b.id, &c.id, RelationshipType::Calls);
+    link(&db, &a.id, &b.id, RelationshipType::Calls).await;
+    link(&db, &b.id, &c.id, RelationshipType::Calls).await;
 
     let graph = GraphTraversal::new(&db);
     let results = graph
         .traverse(&a.id, TraversalDirection::Outgoing, 3, None)
+        .await
         .unwrap();
 
     assert_eq!(results.len(), 2);
@@ -60,19 +60,20 @@ fn test_traverse_outgoing() {
     assert_eq!(results[1].depth, 2);
 }
 
-#[test]
-fn test_traverse_incoming() {
-    let db = setup();
-    let a = create_entity(&db, "a", EntityKind::Function);
-    let b = create_entity(&db, "b", EntityKind::Function);
-    let c = create_entity(&db, "c", EntityKind::Function);
+#[tokio::test]
+async fn test_traverse_incoming() {
+    let db = setup().await;
+    let a = create_entity(&db, "a", EntityKind::Function).await;
+    let b = create_entity(&db, "b", EntityKind::Function).await;
+    let c = create_entity(&db, "c", EntityKind::Function).await;
 
-    link(&db, &a.id, &c.id, RelationshipType::Calls);
-    link(&db, &b.id, &c.id, RelationshipType::Calls);
+    link(&db, &a.id, &c.id, RelationshipType::Calls).await;
+    link(&db, &b.id, &c.id, RelationshipType::Calls).await;
 
     let graph = GraphTraversal::new(&db);
     let results = graph
         .traverse(&c.id, TraversalDirection::Incoming, 1, None)
+        .await
         .unwrap();
 
     assert_eq!(results.len(), 2);
@@ -81,34 +82,35 @@ fn test_traverse_incoming() {
     assert!(names.contains(&"b"));
 }
 
-#[test]
-fn test_traverse_depth_limit() {
-    let db = setup();
-    let a = create_entity(&db, "a", EntityKind::Function);
-    let b = create_entity(&db, "b", EntityKind::Function);
-    let c = create_entity(&db, "c", EntityKind::Function);
+#[tokio::test]
+async fn test_traverse_depth_limit() {
+    let db = setup().await;
+    let a = create_entity(&db, "a", EntityKind::Function).await;
+    let b = create_entity(&db, "b", EntityKind::Function).await;
+    let c = create_entity(&db, "c", EntityKind::Function).await;
 
-    link(&db, &a.id, &b.id, RelationshipType::Calls);
-    link(&db, &b.id, &c.id, RelationshipType::Calls);
+    link(&db, &a.id, &b.id, RelationshipType::Calls).await;
+    link(&db, &b.id, &c.id, RelationshipType::Calls).await;
 
     let graph = GraphTraversal::new(&db);
     let results = graph
         .traverse(&a.id, TraversalDirection::Outgoing, 1, None)
+        .await
         .unwrap();
 
     assert_eq!(results.len(), 1); // Only b, not c
     assert_eq!(results[0].entity_name, "b");
 }
 
-#[test]
-fn test_traverse_filter_by_type() {
-    let db = setup();
-    let a = create_entity(&db, "a", EntityKind::Function);
-    let b = create_entity(&db, "b", EntityKind::Function);
-    let c = create_entity(&db, "c", EntityKind::Test);
+#[tokio::test]
+async fn test_traverse_filter_by_type() {
+    let db = setup().await;
+    let a = create_entity(&db, "a", EntityKind::Function).await;
+    let b = create_entity(&db, "b", EntityKind::Function).await;
+    let c = create_entity(&db, "c", EntityKind::Test).await;
 
-    link(&db, &a.id, &b.id, RelationshipType::Calls);
-    link(&db, &a.id, &c.id, RelationshipType::TestedBy);
+    link(&db, &a.id, &b.id, RelationshipType::Calls).await;
+    link(&db, &a.id, &c.id, RelationshipType::TestedBy).await;
 
     let graph = GraphTraversal::new(&db);
 
@@ -120,23 +122,25 @@ fn test_traverse_filter_by_type() {
             3,
             Some(&[RelationshipType::Calls]),
         )
+        .await
         .unwrap();
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].entity_name, "b");
 }
 
-#[test]
-fn test_traverse_no_cycles() {
-    let db = setup();
-    let a = create_entity(&db, "a", EntityKind::Function);
-    let b = create_entity(&db, "b", EntityKind::Function);
+#[tokio::test]
+async fn test_traverse_no_cycles() {
+    let db = setup().await;
+    let a = create_entity(&db, "a", EntityKind::Function).await;
+    let b = create_entity(&db, "b", EntityKind::Function).await;
 
-    link(&db, &a.id, &b.id, RelationshipType::Calls);
-    link(&db, &b.id, &a.id, RelationshipType::Calls); // cycle
+    link(&db, &a.id, &b.id, RelationshipType::Calls).await;
+    link(&db, &b.id, &a.id, RelationshipType::Calls).await; // cycle
 
     let graph = GraphTraversal::new(&db);
     let results = graph
         .traverse(&a.id, TraversalDirection::Outgoing, 10, None)
+        .await
         .unwrap();
 
     // Should visit b once, not loop
@@ -147,10 +151,10 @@ fn test_traverse_no_cycles() {
 // Data Flow Queries
 // ================================================================
 
-#[test]
-fn test_entity_data_flow() {
-    let db = setup();
-    let func = create_entity(&db, "login", EntityKind::Function);
+#[tokio::test]
+async fn test_entity_data_flow() {
+    let db = setup().await;
+    let func = create_entity(&db, "login", EntityKind::Function).await;
     let string_type = db
         .create_type_node(TypeNodeInput {
             id: "string".into(),
@@ -160,6 +164,7 @@ fn test_entity_data_flow() {
             package: None,
             version: None,
         })
+        .await
         .unwrap();
     let user_type = db
         .create_type_node(TypeNodeInput {
@@ -170,6 +175,7 @@ fn test_entity_data_flow() {
             package: None,
             version: None,
         })
+        .await
         .unwrap();
     let err_type = db
         .create_type_node(TypeNodeInput {
@@ -180,6 +186,7 @@ fn test_entity_data_flow() {
             package: None,
             version: None,
         })
+        .await
         .unwrap();
 
     db.create_relationship(&Relationship {
@@ -189,6 +196,7 @@ fn test_entity_data_flow() {
         ordinal: 0,
         metadata: Some(serde_json::json!({"param": "email"})),
     })
+    .await
     .unwrap();
     db.create_relationship(&Relationship {
         from_id: func.id.clone(),
@@ -197,6 +205,7 @@ fn test_entity_data_flow() {
         ordinal: 0,
         metadata: None,
     })
+    .await
     .unwrap();
     db.create_relationship(&Relationship {
         from_id: func.id.clone(),
@@ -205,10 +214,11 @@ fn test_entity_data_flow() {
         ordinal: 0,
         metadata: None,
     })
+    .await
     .unwrap();
 
     let graph = GraphTraversal::new(&db);
-    let (consumes, produces, throws) = graph.entity_data_flow(&func.id).unwrap();
+    let (consumes, produces, throws) = graph.entity_data_flow(&func.id).await.unwrap();
 
     assert_eq!(consumes.len(), 1);
     assert_eq!(produces.len(), 1);
@@ -218,18 +228,18 @@ fn test_entity_data_flow() {
     assert_eq!(throws[0].to_id, "AuthError");
 }
 
-#[test]
-fn test_callers_of() {
-    let db = setup();
-    let login = create_entity(&db, "login", EntityKind::Function);
-    let handler = create_entity(&db, "handler", EntityKind::Function);
-    let middleware = create_entity(&db, "middleware", EntityKind::Function);
+#[tokio::test]
+async fn test_callers_of() {
+    let db = setup().await;
+    let login = create_entity(&db, "login", EntityKind::Function).await;
+    let handler = create_entity(&db, "handler", EntityKind::Function).await;
+    let middleware = create_entity(&db, "middleware", EntityKind::Function).await;
 
-    link(&db, &handler.id, &login.id, RelationshipType::Calls);
-    link(&db, &middleware.id, &login.id, RelationshipType::Calls);
+    link(&db, &handler.id, &login.id, RelationshipType::Calls).await;
+    link(&db, &middleware.id, &login.id, RelationshipType::Calls).await;
 
     let graph = GraphTraversal::new(&db);
-    let callers = graph.callers_of(&login.id).unwrap();
+    let callers = graph.callers_of(&login.id).await.unwrap();
 
     assert_eq!(callers.len(), 2);
 }
@@ -238,9 +248,9 @@ fn test_callers_of() {
 // WhatIf Analysis
 // ================================================================
 
-#[test]
-fn test_whatif_no_changes() {
-    let db = setup();
+#[tokio::test]
+async fn test_whatif_no_changes() {
+    let db = setup().await;
     let func = db
         .create_entity(EntityInput {
             name: "auth.login".into(),
@@ -251,6 +261,7 @@ fn test_whatif_no_changes() {
             version_ns: None,
             intent: None,
         })
+        .await
         .unwrap();
 
     // Add consumes relationship matching current signature
@@ -261,6 +272,7 @@ fn test_whatif_no_changes() {
         ordinal: 0,
         metadata: Some(serde_json::json!({"param": "email"})),
     })
+    .await
     .unwrap();
     db.create_relationship(&Relationship {
         from_id: func.id.clone(),
@@ -269,6 +281,7 @@ fn test_whatif_no_changes() {
         ordinal: 0,
         metadata: None,
     })
+    .await
     .unwrap();
 
     let analysis = WhatIfAnalysis::new(&db);
@@ -283,6 +296,7 @@ fn test_whatif_no_changes() {
             true,
             3,
         )
+        .await
         .unwrap();
 
     assert!(result.contract_changes.is_empty());
@@ -290,9 +304,9 @@ fn test_whatif_no_changes() {
     assert_eq!(result.metrics.risk, "low");
 }
 
-#[test]
-fn test_whatif_breaking_param_added() {
-    let db = setup();
+#[tokio::test]
+async fn test_whatif_breaking_param_added() {
+    let db = setup().await;
     let func = db
         .create_entity(EntityInput {
             name: "auth.login".into(),
@@ -303,6 +317,7 @@ fn test_whatif_breaking_param_added() {
             version_ns: None,
             intent: None,
         })
+        .await
         .unwrap();
 
     db.create_relationship(&Relationship {
@@ -312,6 +327,7 @@ fn test_whatif_breaking_param_added() {
         ordinal: 0,
         metadata: Some(serde_json::json!({"param": "email"})),
     })
+    .await
     .unwrap();
     db.create_relationship(&Relationship {
         from_id: func.id.clone(),
@@ -320,11 +336,12 @@ fn test_whatif_breaking_param_added() {
         ordinal: 0,
         metadata: None,
     })
+    .await
     .unwrap();
 
     // Add a caller to see affected entities
-    let caller = create_entity(&db, "handler", EntityKind::Function);
-    link(&db, &caller.id, &func.id, RelationshipType::Calls);
+    let caller = create_entity(&db, "handler", EntityKind::Function).await;
+    link(&db, &caller.id, &func.id, RelationshipType::Calls).await;
 
     let analysis = WhatIfAnalysis::new(&db);
     let parser = TypeScriptParser;
@@ -338,6 +355,7 @@ fn test_whatif_breaking_param_added() {
             true,
             3,
         )
+        .await
         .unwrap();
 
     assert!(!result.contract_changes.is_empty());
@@ -353,9 +371,9 @@ fn test_whatif_breaking_param_added() {
     assert!(result.metrics.risk_score > 0.0);
 }
 
-#[test]
-fn test_whatif_return_type_changed() {
-    let db = setup();
+#[tokio::test]
+async fn test_whatif_return_type_changed() {
+    let db = setup().await;
     let func = db
         .create_entity(EntityInput {
             name: "auth.login".into(),
@@ -366,6 +384,7 @@ fn test_whatif_return_type_changed() {
             version_ns: None,
             intent: None,
         })
+        .await
         .unwrap();
 
     db.create_relationship(&Relationship {
@@ -375,6 +394,7 @@ fn test_whatif_return_type_changed() {
         ordinal: 0,
         metadata: None,
     })
+    .await
     .unwrap();
 
     let analysis = WhatIfAnalysis::new(&db);
@@ -388,6 +408,7 @@ fn test_whatif_return_type_changed() {
             true,
             3,
         )
+        .await
         .unwrap();
 
     let produces_change = result

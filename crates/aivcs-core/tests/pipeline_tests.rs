@@ -2,19 +2,19 @@ use aivcs_core::error::AivcsError;
 use aivcs_core::model::*;
 use aivcs_core::parser::TypeScriptParser;
 use aivcs_core::pipeline::*;
-use aivcs_core::storage::SqliteStorage;
+use aivcs_core::storage::{SqliteStorage, Storage};
 
-fn setup() -> SqliteStorage {
-    SqliteStorage::open_in_memory().unwrap()
+async fn setup() -> SqliteStorage {
+    SqliteStorage::open_in_memory().await.unwrap()
 }
 
 // ================================================================
 // Full Transaction Pipeline (DEFINE → SPECIFY → IMPLEMENT → COMMIT)
 // ================================================================
 
-#[test]
-fn test_full_transaction_pipeline() {
-    let db = setup();
+#[tokio::test]
+async fn test_full_transaction_pipeline() {
+    let db = setup().await;
     let pipeline = CommitPipeline::new(&db);
     let parser = TypeScriptParser;
 
@@ -25,6 +25,7 @@ fn test_full_transaction_pipeline() {
             name: "Add login function".into(),
             author: None,
         })
+        .await
         .unwrap();
 
     assert_eq!(ctx.chain.phase, ChainPhase::Define);
@@ -49,6 +50,7 @@ fn test_full_transaction_pipeline() {
                 file_path: Some("src/auth.ts".into()),
             },
         )
+        .await
         .unwrap();
 
     assert_eq!(entity.name, "auth.login");
@@ -67,12 +69,13 @@ fn test_full_transaction_pipeline() {
                 ],
             },
         )
+        .await
         .unwrap();
 
     assert_eq!(ctx.chain.phase, ChainPhase::Implement);
 
     // Verify test_proves were stored
-    let proves = db.get_test_proves(&adr.id).unwrap();
+    let proves = db.get_test_proves(&adr.id).await.unwrap();
     assert_eq!(proves.len(), 2);
 
     // 4. IMPLEMENT
@@ -86,19 +89,20 @@ fn test_full_transaction_pipeline() {
             },
             &parser,
         )
+        .await
         .unwrap();
 
     assert_eq!(updated.state, EntityState::Implemented);
     assert!(updated.source.is_some());
 
     // 5. COMMIT
-    let chain = pipeline.commit(&mut ctx).unwrap();
+    let chain = pipeline.commit(&mut ctx).await.unwrap();
     assert_eq!(chain.phase, ChainPhase::Committed);
     assert!(chain.committed_at.is_some());
     assert!(chain.committed_version.is_some());
 
     // Verify snapshot was created
-    let snapshots = db.get_entity_snapshots(&entity.id).unwrap();
+    let snapshots = db.get_entity_snapshots(&entity.id).await.unwrap();
     assert_eq!(snapshots.len(), 1);
     assert_eq!(snapshots[0].state, EntityState::Implemented);
 }
@@ -107,9 +111,9 @@ fn test_full_transaction_pipeline() {
 // Phase Enforcement
 // ================================================================
 
-#[test]
-fn test_define_wrong_phase() {
-    let db = setup();
+#[tokio::test]
+async fn test_define_wrong_phase() {
+    let db = setup().await;
     let pipeline = CommitPipeline::new(&db);
 
     let mut ctx = pipeline
@@ -118,6 +122,7 @@ fn test_define_wrong_phase() {
             name: "explore".into(),
             author: None,
         })
+        .await
         .unwrap();
 
     let err = pipeline
@@ -135,6 +140,7 @@ fn test_define_wrong_phase() {
                 file_path: None,
             },
         )
+        .await
         .unwrap_err();
 
     match err {
@@ -146,9 +152,9 @@ fn test_define_wrong_phase() {
     }
 }
 
-#[test]
-fn test_specify_wrong_phase() {
-    let db = setup();
+#[tokio::test]
+async fn test_specify_wrong_phase() {
+    let db = setup().await;
     let pipeline = CommitPipeline::new(&db);
 
     let mut ctx = pipeline
@@ -157,6 +163,7 @@ fn test_specify_wrong_phase() {
             name: "test".into(),
             author: None,
         })
+        .await
         .unwrap();
 
     // Try SPECIFY when in DEFINE phase
@@ -167,6 +174,7 @@ fn test_specify_wrong_phase() {
                 test_proves: vec!["some prove that is long enough".into()],
             },
         )
+        .await
         .unwrap_err();
 
     match err {
@@ -178,9 +186,9 @@ fn test_specify_wrong_phase() {
     }
 }
 
-#[test]
-fn test_commit_wrong_phase() {
-    let db = setup();
+#[tokio::test]
+async fn test_commit_wrong_phase() {
+    let db = setup().await;
     let pipeline = CommitPipeline::new(&db);
 
     let mut ctx = pipeline
@@ -189,9 +197,10 @@ fn test_commit_wrong_phase() {
             name: "test".into(),
             author: None,
         })
+        .await
         .unwrap();
 
-    let err = pipeline.commit(&mut ctx).unwrap_err();
+    let err = pipeline.commit(&mut ctx).await.unwrap_err();
 
     match err {
         AivcsError::ChainPhaseInvalid { phase, expected } => {
@@ -206,9 +215,9 @@ fn test_commit_wrong_phase() {
 // Rollback
 // ================================================================
 
-#[test]
-fn test_rollback_undoes_all_changes() {
-    let db = setup();
+#[tokio::test]
+async fn test_rollback_undoes_all_changes() {
+    let db = setup().await;
     let pipeline = CommitPipeline::new(&db);
 
     let mut ctx = pipeline
@@ -217,6 +226,7 @@ fn test_rollback_undoes_all_changes() {
             name: "will rollback".into(),
             author: None,
         })
+        .await
         .unwrap();
 
     // DEFINE creates an entity + ADR
@@ -235,25 +245,26 @@ fn test_rollback_undoes_all_changes() {
                 file_path: None,
             },
         )
+        .await
         .unwrap();
 
     // Entity should exist
-    assert!(db.get_entity(&entity.id).unwrap().is_some());
+    assert!(db.get_entity(&entity.id).await.unwrap().is_some());
 
     // Rollback
-    pipeline.rollback(&mut ctx).unwrap();
+    pipeline.rollback(&mut ctx).await.unwrap();
 
     // Entity should be deleted
-    assert!(db.get_entity(&entity.id).unwrap().is_none());
+    assert!(db.get_entity(&entity.id).await.unwrap().is_none());
 
     // Chain should be ABANDONED
-    let chain = db.get_chain(&ctx.chain.id).unwrap().unwrap();
+    let chain = db.get_chain(&ctx.chain.id).await.unwrap().unwrap();
     assert_eq!(chain.phase, ChainPhase::Abandoned);
 }
 
-#[test]
-fn test_rollback_restores_existing_entity() {
-    let db = setup();
+#[tokio::test]
+async fn test_rollback_restores_existing_entity() {
+    let db = setup().await;
     let pipeline = CommitPipeline::new(&db);
 
     // Pre-create an entity
@@ -267,6 +278,7 @@ fn test_rollback_restores_existing_entity() {
             version_ns: None,
             intent: None,
         })
+        .await
         .unwrap();
 
     // Update to IMPLEMENTED so we can transition back if needed
@@ -278,6 +290,7 @@ fn test_rollback_restores_existing_entity() {
                 ..Default::default()
             },
         )
+        .await
         .unwrap();
 
     // Start a transaction that modifies this entity
@@ -287,6 +300,7 @@ fn test_rollback_restores_existing_entity() {
             name: "modify login".into(),
             author: None,
         })
+        .await
         .unwrap();
 
     // Exploration implement
@@ -300,15 +314,16 @@ fn test_rollback_restores_existing_entity() {
             Some("src/auth.ts"),
             &parser,
         )
+        .await
         .unwrap();
 
     assert!(updated.source.unwrap().contains("email: string"));
 
     // Rollback
-    pipeline.rollback(&mut ctx).unwrap();
+    pipeline.rollback(&mut ctx).await.unwrap();
 
     // Entity should be restored to original state
-    let restored = db.get_entity(&original.id).unwrap().unwrap();
+    let restored = db.get_entity(&original.id).await.unwrap().unwrap();
     assert_eq!(restored.source.as_deref(), Some("function login() { return null; }"));
 }
 
@@ -316,13 +331,13 @@ fn test_rollback_restores_existing_entity() {
 // Exploration Chain
 // ================================================================
 
-#[test]
-fn test_exploration_chain_skips_ceremony() {
-    let db = setup();
+#[tokio::test]
+async fn test_exploration_chain_skips_ceremony() {
+    let db = setup().await;
     let pipeline = CommitPipeline::new(&db);
     let parser = TypeScriptParser;
 
-    let mut ctx = pipeline.begin_exploration("quick test").unwrap();
+    let mut ctx = pipeline.begin_exploration("quick test").await.unwrap();
     assert_eq!(ctx.chain.phase, ChainPhase::Implement);
     assert_eq!(ctx.chain.chain_type, ChainType::Exploration);
 
@@ -336,12 +351,13 @@ fn test_exploration_chain_skips_ceremony() {
             Some("src/utils.ts"),
             &parser,
         )
+        .await
         .unwrap();
 
     assert_eq!(entity.state, EntityState::Implemented);
 
     // Can commit directly
-    let chain = pipeline.commit(&mut ctx).unwrap();
+    let chain = pipeline.commit(&mut ctx).await.unwrap();
     assert_eq!(chain.phase, ChainPhase::Committed);
 }
 
@@ -349,14 +365,14 @@ fn test_exploration_chain_skips_ceremony() {
 // Conflict Detection
 // ================================================================
 
-#[test]
-fn test_conflict_stale_base() {
-    let db = setup();
+#[tokio::test]
+async fn test_conflict_stale_base() {
+    let db = setup().await;
     let pipeline = CommitPipeline::new(&db);
     let parser = TypeScriptParser;
 
     // Chain A: create and commit an entity
-    let mut ctx_a = pipeline.begin_exploration("chain A").unwrap();
+    let mut ctx_a = pipeline.begin_exploration("chain A").await.unwrap();
     pipeline
         .exploration_implement(
             &mut ctx_a,
@@ -366,21 +382,22 @@ fn test_conflict_stale_base() {
             Some("src/shared.ts"),
             &parser,
         )
+        .await
         .unwrap();
-    pipeline.commit(&mut ctx_a).unwrap();
+    pipeline.commit(&mut ctx_a).await.unwrap();
 
     // Chain B: started BEFORE chain A committed but with same entity
     // Simulate by creating chain B with base_version = 0 (before A's commit)
-    let mut ctx_b = pipeline.begin_exploration("chain B").unwrap();
+    let mut ctx_b = pipeline.begin_exploration("chain B").await.unwrap();
 
     // Manually set base_version back to simulate starting before A committed
-    db.update_chain_base_version(&ctx_b.chain.id, 0).unwrap();
+    db.update_chain_base_version(&ctx_b.chain.id, 0).await.unwrap();
     ctx_b.chain.base_version = 0;
 
     // B touches the same entity
-    let entity = db.get_entity_by_name("shared.func", None).unwrap().unwrap();
+    let entity = db.get_entity_by_name("shared.func", None).await.unwrap().unwrap();
     ctx_b.original_entities.insert(entity.id.clone(), entity.clone());
-    db.add_chain_entity(&ctx_b.chain.id, &entity.id).unwrap();
+    db.add_chain_entity(&ctx_b.chain.id, &entity.id).await.unwrap();
 
     // Update the entity through B
     db.update_entity(
@@ -390,10 +407,11 @@ fn test_conflict_stale_base() {
             ..Default::default()
         },
     )
+    .await
     .unwrap();
 
     // Try to commit B — should detect conflict
-    let err = pipeline.commit(&mut ctx_b).unwrap_err();
+    let err = pipeline.commit(&mut ctx_b).await.unwrap_err();
     match err {
         AivcsError::ChainConflict { conflicting } => {
             assert!(conflicting.contains(&entity.id));
@@ -405,14 +423,14 @@ fn test_conflict_stale_base() {
     assert_eq!(ctx_b.chain.phase, ChainPhase::Blocked);
 }
 
-#[test]
-fn test_conflict_active_overlap() {
-    let db = setup();
+#[tokio::test]
+async fn test_conflict_active_overlap() {
+    let db = setup().await;
     let pipeline = CommitPipeline::new(&db);
     let parser = TypeScriptParser;
 
     // Chain A: start and implement (but don't commit)
-    let mut ctx_a = pipeline.begin_exploration("chain A").unwrap();
+    let mut ctx_a = pipeline.begin_exploration("chain A").await.unwrap();
     pipeline
         .exploration_implement(
             &mut ctx_a,
@@ -422,13 +440,14 @@ fn test_conflict_active_overlap() {
             Some("src/shared.ts"),
             &parser,
         )
+        .await
         .unwrap();
     // A is still in IMPLEMENT phase
 
     // Chain B: also touches the same entity
-    let mut ctx_b = pipeline.begin_exploration("chain B").unwrap();
-    let entity = db.get_entity_by_name("shared.func", None).unwrap().unwrap();
-    db.add_chain_entity(&ctx_b.chain.id, &entity.id).unwrap();
+    let mut ctx_b = pipeline.begin_exploration("chain B").await.unwrap();
+    let entity = db.get_entity_by_name("shared.func", None).await.unwrap().unwrap();
+    db.add_chain_entity(&ctx_b.chain.id, &entity.id).await.unwrap();
     ctx_b.original_entities.insert(entity.id.clone(), entity.clone());
 
     // Update entity through B
@@ -439,10 +458,11 @@ fn test_conflict_active_overlap() {
             ..Default::default()
         },
     )
+    .await
     .unwrap();
 
     // Try to commit B — should detect active overlap with A
-    let err = pipeline.commit(&mut ctx_b).unwrap_err();
+    let err = pipeline.commit(&mut ctx_b).await.unwrap_err();
     match err {
         AivcsError::ChainConflict { conflicting } => {
             assert!(conflicting.contains(&entity.id));
@@ -455,14 +475,14 @@ fn test_conflict_active_overlap() {
 // Rebase
 // ================================================================
 
-#[test]
-fn test_rebase_after_conflict() {
-    let db = setup();
+#[tokio::test]
+async fn test_rebase_after_conflict() {
+    let db = setup().await;
     let pipeline = CommitPipeline::new(&db);
     let parser = TypeScriptParser;
 
     // Chain A: create and commit
-    let mut ctx_a = pipeline.begin_exploration("chain A").unwrap();
+    let mut ctx_a = pipeline.begin_exploration("chain A").await.unwrap();
     pipeline
         .exploration_implement(
             &mut ctx_a,
@@ -472,16 +492,17 @@ fn test_rebase_after_conflict() {
             Some("src/shared.ts"),
             &parser,
         )
+        .await
         .unwrap();
-    pipeline.commit(&mut ctx_a).unwrap();
+    pipeline.commit(&mut ctx_a).await.unwrap();
 
     // Chain B: started before A committed
-    let mut ctx_b = pipeline.begin_exploration("chain B").unwrap();
-    db.update_chain_base_version(&ctx_b.chain.id, 0).unwrap();
+    let mut ctx_b = pipeline.begin_exploration("chain B").await.unwrap();
+    db.update_chain_base_version(&ctx_b.chain.id, 0).await.unwrap();
     ctx_b.chain.base_version = 0;
 
-    let entity = db.get_entity_by_name("shared.func", None).unwrap().unwrap();
-    db.add_chain_entity(&ctx_b.chain.id, &entity.id).unwrap();
+    let entity = db.get_entity_by_name("shared.func", None).await.unwrap().unwrap();
+    db.add_chain_entity(&ctx_b.chain.id, &entity.id).await.unwrap();
     ctx_b.original_entities.insert(entity.id.clone(), entity.clone());
 
     db.update_entity(
@@ -491,18 +512,19 @@ fn test_rebase_after_conflict() {
             ..Default::default()
         },
     )
+    .await
     .unwrap();
 
     // Commit fails — gets BLOCKED
-    let _ = pipeline.commit(&mut ctx_b);
+    let _ = pipeline.commit(&mut ctx_b).await;
     assert_eq!(ctx_b.chain.phase, ChainPhase::Blocked);
 
     // Rebase
-    pipeline.rebase(&mut ctx_b).unwrap();
+    pipeline.rebase(&mut ctx_b).await.unwrap();
     assert_eq!(ctx_b.chain.phase, ChainPhase::Implement);
 
     // Now base_version is updated, should be able to commit
-    let chain = pipeline.commit(&mut ctx_b).unwrap();
+    let chain = pipeline.commit(&mut ctx_b).await.unwrap();
     assert_eq!(chain.phase, ChainPhase::Committed);
 }
 
@@ -510,13 +532,13 @@ fn test_rebase_after_conflict() {
 // Savepoints
 // ================================================================
 
-#[test]
-fn test_savepoint_partial_rollback() {
-    let db = setup();
+#[tokio::test]
+async fn test_savepoint_partial_rollback() {
+    let db = setup().await;
     let pipeline = CommitPipeline::new(&db);
     let parser = TypeScriptParser;
 
-    let mut ctx = pipeline.begin_exploration("savepoint test").unwrap();
+    let mut ctx = pipeline.begin_exploration("savepoint test").await.unwrap();
 
     // Create first entity
     pipeline
@@ -528,6 +550,7 @@ fn test_savepoint_partial_rollback() {
             Some("src/utils.ts"),
             &parser,
         )
+        .await
         .unwrap();
 
     // Take a savepoint
@@ -543,23 +566,27 @@ fn test_savepoint_partial_rollback() {
             Some("src/utils.ts"),
             &parser,
         )
+        .await
         .unwrap();
 
     // Both entities should exist
-    assert!(db.get_entity_by_name("utils.add", None).unwrap().is_some());
+    assert!(db.get_entity_by_name("utils.add", None).await.unwrap().is_some());
     assert!(db
         .get_entity_by_name("utils.subtract", None)
+        .await
         .unwrap()
         .is_some());
 
     // Rollback to savepoint — should remove only subtract
     pipeline
         .rollback_to_savepoint(&mut ctx, &savepoint)
+        .await
         .unwrap();
 
-    assert!(db.get_entity_by_name("utils.add", None).unwrap().is_some());
+    assert!(db.get_entity_by_name("utils.add", None).await.unwrap().is_some());
     assert!(db
         .get_entity_by_name("utils.subtract", None)
+        .await
         .unwrap()
         .is_none());
 }
@@ -568,9 +595,9 @@ fn test_savepoint_partial_rollback() {
 // ADR Validation
 // ================================================================
 
-#[test]
-fn test_bugfix_requires_root_cause() {
-    let db = setup();
+#[tokio::test]
+async fn test_bugfix_requires_root_cause() {
+    let db = setup().await;
     let pipeline = CommitPipeline::new(&db);
 
     let mut ctx = pipeline
@@ -579,6 +606,7 @@ fn test_bugfix_requires_root_cause() {
             name: "fix bug".into(),
             author: None,
         })
+        .await
         .unwrap();
 
     let err = pipeline
@@ -596,6 +624,7 @@ fn test_bugfix_requires_root_cause() {
                 file_path: None,
             },
         )
+        .await
         .unwrap_err();
 
     match err {
@@ -604,9 +633,9 @@ fn test_bugfix_requires_root_cause() {
     }
 }
 
-#[test]
-fn test_empty_acceptance_criteria() {
-    let db = setup();
+#[tokio::test]
+async fn test_empty_acceptance_criteria() {
+    let db = setup().await;
     let pipeline = CommitPipeline::new(&db);
 
     let mut ctx = pipeline
@@ -615,6 +644,7 @@ fn test_empty_acceptance_criteria() {
             name: "bad define".into(),
             author: None,
         })
+        .await
         .unwrap();
 
     let err = pipeline
@@ -632,6 +662,7 @@ fn test_empty_acceptance_criteria() {
                 file_path: None,
             },
         )
+        .await
         .unwrap_err();
 
     match err {
@@ -646,9 +677,9 @@ fn test_empty_acceptance_criteria() {
 // Test Proves Validation
 // ================================================================
 
-#[test]
-fn test_specify_with_invalid_proves() {
-    let db = setup();
+#[tokio::test]
+async fn test_specify_with_invalid_proves() {
+    let db = setup().await;
     let pipeline = CommitPipeline::new(&db);
 
     let mut ctx = pipeline
@@ -657,6 +688,7 @@ fn test_specify_with_invalid_proves() {
             name: "test proves".into(),
             author: None,
         })
+        .await
         .unwrap();
 
     pipeline
@@ -677,6 +709,7 @@ fn test_specify_with_invalid_proves() {
                 file_path: None,
             },
         )
+        .await
         .unwrap();
 
     // Only cover one AC — should fail
@@ -687,6 +720,7 @@ fn test_specify_with_invalid_proves() {
                 test_proves: vec!["login returns User on valid".into()],
             },
         )
+        .await
         .unwrap_err();
 
     match err {
@@ -701,17 +735,17 @@ fn test_specify_with_invalid_proves() {
 // Version Counter
 // ================================================================
 
-#[test]
-fn test_version_increments_on_commit() {
-    let db = setup();
+#[tokio::test]
+async fn test_version_increments_on_commit() {
+    let db = setup().await;
     let pipeline = CommitPipeline::new(&db);
     let parser = TypeScriptParser;
 
-    let v0 = db.get_version().unwrap();
+    let v0 = db.get_version().await.unwrap();
     assert_eq!(v0, 0);
 
     // Commit chain A
-    let mut ctx_a = pipeline.begin_exploration("A").unwrap();
+    let mut ctx_a = pipeline.begin_exploration("A").await.unwrap();
     pipeline
         .exploration_implement(
             &mut ctx_a,
@@ -721,13 +755,14 @@ fn test_version_increments_on_commit() {
             Some("src/a.ts"),
             &parser,
         )
+        .await
         .unwrap();
-    let chain_a = pipeline.commit(&mut ctx_a).unwrap();
+    let chain_a = pipeline.commit(&mut ctx_a).await.unwrap();
     assert_eq!(chain_a.committed_version, Some(1));
-    assert_eq!(db.get_version().unwrap(), 1);
+    assert_eq!(db.get_version().await.unwrap(), 1);
 
     // Commit chain B
-    let mut ctx_b = pipeline.begin_exploration("B").unwrap();
+    let mut ctx_b = pipeline.begin_exploration("B").await.unwrap();
     pipeline
         .exploration_implement(
             &mut ctx_b,
@@ -737,19 +772,20 @@ fn test_version_increments_on_commit() {
             Some("src/b.ts"),
             &parser,
         )
+        .await
         .unwrap();
-    let chain_b = pipeline.commit(&mut ctx_b).unwrap();
+    let chain_b = pipeline.commit(&mut ctx_b).await.unwrap();
     assert_eq!(chain_b.committed_version, Some(2));
-    assert_eq!(db.get_version().unwrap(), 2);
+    assert_eq!(db.get_version().await.unwrap(), 2);
 }
 
 // ================================================================
 // Existing Entity Reuse
 // ================================================================
 
-#[test]
-fn test_define_reuses_existing_entity() {
-    let db = setup();
+#[tokio::test]
+async fn test_define_reuses_existing_entity() {
+    let db = setup().await;
     let pipeline = CommitPipeline::new(&db);
 
     // Pre-create entity
@@ -763,6 +799,7 @@ fn test_define_reuses_existing_entity() {
             version_ns: None,
             intent: None,
         })
+        .await
         .unwrap();
 
     let mut ctx = pipeline
@@ -771,6 +808,7 @@ fn test_define_reuses_existing_entity() {
             name: "modify login".into(),
             author: None,
         })
+        .await
         .unwrap();
 
     let (entity, _adr) = pipeline
@@ -788,6 +826,7 @@ fn test_define_reuses_existing_entity() {
                 file_path: None,
             },
         )
+        .await
         .unwrap();
 
     // Should be the same entity, not a new one

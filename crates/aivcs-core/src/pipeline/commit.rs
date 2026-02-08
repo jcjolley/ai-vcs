@@ -71,12 +71,12 @@ impl<'a> CommitPipeline<'a> {
     }
 
     /// Start a new chain and return a TransactionContext for tracking changes.
-    pub fn begin(&self, input: BeginInput) -> Result<TransactionContext> {
+    pub async fn begin(&self, input: BeginInput) -> Result<TransactionContext> {
         let chain = self.storage.create_chain(ChainInput {
             chain_type: input.chain_type,
             name: input.name,
             author: input.author,
-        })?;
+        }).await?;
 
         Ok(TransactionContext {
             chain,
@@ -89,7 +89,7 @@ impl<'a> CommitPipeline<'a> {
 
     /// DEFINE phase: validate ADR input, create or get entity, create ADR,
     /// link ADR to chain, transition chain to SPECIFY.
-    pub fn define(
+    pub async fn define(
         &self,
         ctx: &mut TransactionContext,
         input: DefineInput,
@@ -112,7 +112,7 @@ impl<'a> CommitPipeline<'a> {
         // Create or get entity
         let entity = match self
             .storage
-            .get_entity_by_name(&input.entity_name, None)?
+            .get_entity_by_name(&input.entity_name, None).await?
         {
             Some(existing) => {
                 // Save original state for rollback
@@ -129,14 +129,14 @@ impl<'a> CommitPipeline<'a> {
                     file_path: input.file_path,
                     version_ns: None,
                     intent: None,
-                })?;
+                }).await?;
                 ctx.created_entities.push(entity.id.clone());
                 entity
             }
         };
 
         // Track entity in chain
-        self.storage.add_chain_entity(&ctx.chain.id, &entity.id)?;
+        self.storage.add_chain_entity(&ctx.chain.id, &entity.id).await?;
 
         // Create ADR
         let adr = self.storage.create_adr(AdrInput {
@@ -148,24 +148,24 @@ impl<'a> CommitPipeline<'a> {
             alternatives: input.alternatives,
             consequences: input.consequences,
             root_cause: input.root_cause,
-        })?;
+        }).await?;
 
         ctx.created_adr = Some(adr.id.clone());
 
         // Link ADR to chain
-        self.storage.set_chain_adr(&ctx.chain.id, &adr.id)?;
+        self.storage.set_chain_adr(&ctx.chain.id, &adr.id).await?;
 
         // Transition chain DEFINE → SPECIFY
         ctx.chain = self
             .storage
-            .update_chain_phase(&ctx.chain.id, ChainPhase::Specify)?;
+            .update_chain_phase(&ctx.chain.id, ChainPhase::Specify).await?;
 
         Ok((entity, adr))
     }
 
     /// SPECIFY phase: validate test_proves coverage, persist them,
     /// transition chain to IMPLEMENT.
-    pub fn specify(
+    pub async fn specify(
         &self,
         ctx: &mut TransactionContext,
         input: SpecifyInput,
@@ -187,7 +187,7 @@ impl<'a> CommitPipeline<'a> {
 
         let adr = self
             .storage
-            .get_adr(adr_id)?
+            .get_adr(adr_id).await?
             .ok_or_else(|| AivcsError::AdrNotFound(adr_id.clone()))?;
 
         // Validate test_proves against acceptance criteria
@@ -195,23 +195,23 @@ impl<'a> CommitPipeline<'a> {
             validate_test_proves(&adr.acceptance_criteria, &input.test_proves)?;
 
         // Persist to test_proves table
-        let prove_refs: Vec<(i32, &str)> = assignments
+        let prove_refs: Vec<(i32, String)> = assignments
             .iter()
-            .map(|(ordinal, text)| (*ordinal, text.as_str()))
+            .map(|(ordinal, text)| (*ordinal, text.clone()))
             .collect();
-        self.storage.create_test_proves(adr_id, &prove_refs)?;
+        self.storage.create_test_proves(adr_id, &prove_refs).await?;
 
         // Transition chain SPECIFY → IMPLEMENT
         ctx.chain = self
             .storage
-            .update_chain_phase(&ctx.chain.id, ChainPhase::Implement)?;
+            .update_chain_phase(&ctx.chain.id, ChainPhase::Implement).await?;
 
         Ok(())
     }
 
     /// IMPLEMENT phase: parse source, extract data flow, update entity.
     /// Does NOT run tests (that's delegated to the caller/test runner integration).
-    pub fn implement(
+    pub async fn implement(
         &self,
         ctx: &mut TransactionContext,
         input: ImplementInput,
@@ -226,14 +226,14 @@ impl<'a> CommitPipeline<'a> {
         }
 
         // Get the entity we're implementing (first entity in chain)
-        let entity_ids = self.storage.get_chain_entities(&ctx.chain.id)?;
+        let entity_ids = self.storage.get_chain_entities(&ctx.chain.id).await?;
         let entity_id = entity_ids
             .first()
             .ok_or_else(|| AivcsError::ValidationFailed("chain has no entities".into()))?;
 
         let entity = self
             .storage
-            .get_entity(entity_id)?
+            .get_entity(entity_id).await?
             .ok_or_else(|| AivcsError::EntityNotFound(entity_id.clone()))?;
 
         // Determine file path for parsing
@@ -260,7 +260,7 @@ impl<'a> CommitPipeline<'a> {
         }
 
         // Delete old relationships from this entity (consumes, produces, throws, defines)
-        let old_rels = self.storage.get_relationships_from(&entity.id)?;
+        let old_rels = self.storage.get_relationships_from(&entity.id).await?;
         for rel in &old_rels {
             if matches!(
                 rel.rel_type,
@@ -274,13 +274,13 @@ impl<'a> CommitPipeline<'a> {
                     &rel.to_id,
                     rel.rel_type,
                     rel.ordinal,
-                )?;
+                ).await?;
             }
         }
 
         // Upsert types
         for type_node in &extraction.types {
-            if self.storage.get_type_node(&type_node.id)?.is_none() {
+            if self.storage.get_type_node(&type_node.id).await?.is_none() {
                 self.storage.create_type_node(TypeNodeInput {
                     id: type_node.id.clone(),
                     kind: type_node.kind,
@@ -288,14 +288,14 @@ impl<'a> CommitPipeline<'a> {
                     defined_by: type_node.defined_by.clone(),
                     package: type_node.package.clone(),
                     version: type_node.version.clone(),
-                })?;
+                }).await?;
             }
         }
 
         // Create new relationships
         for rel in &extraction.relationships {
             // Skip duplicate relationships (idempotent)
-            if self.storage.create_relationship(rel).is_ok() {
+            if self.storage.create_relationship(rel).await.is_ok() {
                 ctx.created_relationships.push(RelationshipKey {
                     from_id: rel.from_id.clone(),
                     to_id: rel.to_id.clone(),
@@ -323,13 +323,13 @@ impl<'a> CommitPipeline<'a> {
                 file_path: input.file_path.map(Some),
                 ..Default::default()
             },
-        )?;
+        ).await?;
 
         Ok(updated)
     }
 
     /// COMMIT: check for conflicts, create snapshot, transition to COMMITTED.
-    pub fn commit(&self, ctx: &mut TransactionContext) -> Result<Chain> {
+    pub async fn commit(&self, ctx: &mut TransactionContext) -> Result<Chain> {
         // Verify chain is in IMPLEMENT phase
         if ctx.chain.phase != ChainPhase::Implement {
             return Err(AivcsError::ChainPhaseInvalid {
@@ -343,37 +343,37 @@ impl<'a> CommitPipeline<'a> {
             self.storage,
             &ctx.chain.id,
             ctx.chain.base_version,
-        )?;
+        ).await?;
 
         if conflict_result.has_conflict {
             // Transition to BLOCKED
             ctx.chain = self
                 .storage
-                .update_chain_phase(&ctx.chain.id, ChainPhase::Blocked)?;
+                .update_chain_phase(&ctx.chain.id, ChainPhase::Blocked).await?;
             return Err(AivcsError::ChainConflict {
                 conflicting: conflict_result.conflicting_entity_ids,
             });
         }
 
         // Create entity snapshots for all entities in this chain
-        let entity_ids = self.storage.get_chain_entities(&ctx.chain.id)?;
+        let entity_ids = self.storage.get_chain_entities(&ctx.chain.id).await?;
         for eid in &entity_ids {
-            if let Some(entity) = self.storage.get_entity(eid)? {
+            if let Some(entity) = self.storage.get_entity(eid).await? {
                 self.storage
-                    .create_entity_snapshot(&entity, &ctx.chain.id)?;
+                    .create_entity_snapshot(&entity, &ctx.chain.id).await?;
             }
         }
 
         // Transition chain → COMMITTED (this also increments version)
         ctx.chain = self
             .storage
-            .update_chain_phase(&ctx.chain.id, ChainPhase::Committed)?;
+            .update_chain_phase(&ctx.chain.id, ChainPhase::Committed).await?;
 
         Ok(ctx.chain.clone())
     }
 
     /// Rollback: undo all changes tracked by the TransactionContext.
-    pub fn rollback(&self, ctx: &mut TransactionContext) -> Result<()> {
+    pub async fn rollback(&self, ctx: &mut TransactionContext) -> Result<()> {
         // Delete created relationships
         for rk in ctx.created_relationships.drain(..) {
             let _ = self.storage.delete_relationship(
@@ -381,12 +381,12 @@ impl<'a> CommitPipeline<'a> {
                 &rk.to_id,
                 rk.rel_type,
                 rk.ordinal,
-            );
+            ).await;
         }
 
         // Delete created entities
         for eid in ctx.created_entities.drain(..) {
-            let _ = self.storage.delete_entity(&eid);
+            let _ = self.storage.delete_entity(&eid).await;
         }
 
         // Restore original entity states
@@ -405,27 +405,27 @@ impl<'a> CommitPipeline<'a> {
                     leading_comments: Some(original.leading_comments),
                     trailing_comments: Some(original.trailing_comments),
                 },
-            );
+            ).await;
         }
 
         // Delete created ADR
         if let Some(adr_id) = ctx.created_adr.take() {
-            let _ = self.storage.delete_adr(&adr_id);
+            let _ = self.storage.delete_adr(&adr_id).await;
         }
 
         // Transition chain → ABANDONED
         if !ctx.chain.phase.is_terminal() {
             ctx.chain = self
                 .storage
-                .update_chain_phase(&ctx.chain.id, ChainPhase::Abandoned)?;
+                .update_chain_phase(&ctx.chain.id, ChainPhase::Abandoned).await?;
         }
 
         Ok(())
     }
 
     /// Abandon a chain (same as rollback but named for API clarity).
-    pub fn abandon(&self, ctx: &mut TransactionContext) -> Result<()> {
-        self.rollback(ctx)
+    pub async fn abandon(&self, ctx: &mut TransactionContext) -> Result<()> {
+        self.rollback(ctx).await
     }
 
     /// Create a savepoint capturing the current TransactionContext state.
@@ -439,7 +439,7 @@ impl<'a> CommitPipeline<'a> {
     }
 
     /// Rollback to a savepoint: undo only the delta (changes made after the savepoint).
-    pub fn rollback_to_savepoint(
+    pub async fn rollback_to_savepoint(
         &self,
         ctx: &mut TransactionContext,
         savepoint: &Savepoint,
@@ -467,11 +467,11 @@ impl<'a> CommitPipeline<'a> {
                 &rk.to_id,
                 rk.rel_type,
                 rk.ordinal,
-            );
+            ).await;
         }
 
         for eid in &new_entities {
-            let _ = self.storage.delete_entity(eid);
+            let _ = self.storage.delete_entity(eid).await;
         }
 
         // Restore entities that were modified after the savepoint but existed at savepoint time
@@ -492,7 +492,7 @@ impl<'a> CommitPipeline<'a> {
                         leading_comments: Some(original.leading_comments.clone()),
                         trailing_comments: Some(original.trailing_comments.clone()),
                     },
-                );
+                ).await;
             }
         }
 
@@ -506,7 +506,7 @@ impl<'a> CommitPipeline<'a> {
     }
 
     /// Rebase a BLOCKED chain: update base_version, transition BLOCKED → IMPLEMENT.
-    pub fn rebase(&self, ctx: &mut TransactionContext) -> Result<()> {
+    pub async fn rebase(&self, ctx: &mut TransactionContext) -> Result<()> {
         if ctx.chain.phase != ChainPhase::Blocked {
             return Err(AivcsError::ChainPhaseInvalid {
                 phase: ctx.chain.phase.as_str().to_string(),
@@ -514,14 +514,14 @@ impl<'a> CommitPipeline<'a> {
             });
         }
 
-        let current_version = self.storage.get_version()?;
+        let current_version = self.storage.get_version().await?;
         self.storage
-            .update_chain_base_version(&ctx.chain.id, current_version)?;
+            .update_chain_base_version(&ctx.chain.id, current_version).await?;
 
         // Transition BLOCKED → IMPLEMENT
         ctx.chain = self
             .storage
-            .update_chain_phase(&ctx.chain.id, ChainPhase::Implement)?;
+            .update_chain_phase(&ctx.chain.id, ChainPhase::Implement).await?;
 
         // Update the context's chain base_version
         ctx.chain.base_version = current_version;
@@ -530,16 +530,16 @@ impl<'a> CommitPipeline<'a> {
     }
 
     /// Exploration chain shortcut: begin in IMPLEMENT phase, skip DEFINE/SPECIFY.
-    pub fn begin_exploration(&self, name: &str) -> Result<TransactionContext> {
+    pub async fn begin_exploration(&self, name: &str) -> Result<TransactionContext> {
         self.begin(BeginInput {
             chain_type: ChainType::Exploration,
             name: name.to_string(),
             author: None,
-        })
+        }).await
     }
 
     /// Exploration implement: directly implement without ADR/tests ceremony.
-    pub fn exploration_implement(
+    pub async fn exploration_implement(
         &self,
         ctx: &mut TransactionContext,
         entity_name: &str,
@@ -554,7 +554,7 @@ impl<'a> CommitPipeline<'a> {
         }
 
         // Create or get entity
-        let entity = match self.storage.get_entity_by_name(entity_name, None)? {
+        let entity = match self.storage.get_entity_by_name(entity_name, None).await? {
             Some(existing) => {
                 ctx.original_entities
                     .insert(existing.id.clone(), existing.clone());
@@ -569,14 +569,14 @@ impl<'a> CommitPipeline<'a> {
                     file_path: file_path.map(|s| s.to_string()),
                     version_ns: None,
                     intent: None,
-                })?;
+                }).await?;
                 ctx.created_entities.push(entity.id.clone());
                 entity
             }
         };
 
         // Track entity in chain
-        self.storage.add_chain_entity(&ctx.chain.id, &entity.id)?;
+        self.storage.add_chain_entity(&ctx.chain.id, &entity.id).await?;
 
         // Run implement
         self.implement(
@@ -587,6 +587,6 @@ impl<'a> CommitPipeline<'a> {
                 skip_tests: true,
             },
             parser,
-        )
+        ).await
     }
 }

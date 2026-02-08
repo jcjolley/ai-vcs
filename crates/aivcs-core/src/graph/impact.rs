@@ -83,7 +83,7 @@ impl<'a> WhatIfAnalysis<'a> {
 
     /// Run a whatIf analysis: given an entity and proposed new source,
     /// determine what breaks.
-    pub fn analyze(
+    pub async fn analyze(
         &self,
         entity_id: &str,
         proposed_source: &str,
@@ -93,12 +93,12 @@ impl<'a> WhatIfAnalysis<'a> {
     ) -> Result<WhatIfResult> {
         let entity = self
             .storage
-            .get_entity(entity_id)?
+            .get_entity(entity_id).await?
             .ok_or_else(|| crate::error::AivcsError::EntityNotFound(entity_id.to_string()))?;
 
         // Get current contract (consumes/produces/throws)
         let (old_consumes, old_produces, old_throws) =
-            self.graph.entity_data_flow(entity_id)?;
+            self.graph.entity_data_flow(entity_id).await?;
 
         // Parse proposed source to get new contract
         let file_path = entity
@@ -157,7 +157,7 @@ impl<'a> WhatIfAnalysis<'a> {
                 RelationshipType::Consumes,
                 RelationshipType::Imports,
             ]),
-        )?;
+        ).await?;
 
         let affected_entities: Vec<AffectedEntity> = traversal_results
             .iter()
@@ -185,31 +185,33 @@ impl<'a> WhatIfAnalysis<'a> {
         }
 
         // Find test implications
-        let test_rels = self.storage.get_relationships_to(entity_id)?;
-        let test_implications: Vec<TestImplication> = test_rels
+        let test_rels = self.storage.get_relationships_to(entity_id).await?;
+
+        // Collect test entity IDs first
+        let test_from_ids: Vec<&str> = test_rels
             .iter()
             .filter(|r| r.rel_type == RelationshipType::TestedBy)
-            .filter_map(|r| {
-                self.storage
-                    .get_entity(&r.from_id)
-                    .ok()
-                    .flatten()
-                    .map(|e| {
-                        let still_valid = contract_changes.is_empty()
-                            || !contract_changes.iter().any(|c| c.breaking);
-                        TestImplication {
-                            id: e.id,
-                            name: e.name,
-                            still_valid,
-                            reason: if still_valid {
-                                "No breaking contract changes".into()
-                            } else {
-                                "Contract changed — test may need updating".into()
-                            },
-                        }
-                    })
-            })
+            .map(|r| r.from_id.as_str())
             .collect();
+
+        // Then fetch entities and build implications
+        let mut test_implications: Vec<TestImplication> = Vec::new();
+        for from_id in test_from_ids {
+            if let Some(e) = self.storage.get_entity(from_id).await? {
+                let still_valid = contract_changes.is_empty()
+                    || !contract_changes.iter().any(|c| c.breaking);
+                test_implications.push(TestImplication {
+                    id: e.id,
+                    name: e.name,
+                    still_valid,
+                    reason: if still_valid {
+                        "No breaking contract changes".into()
+                    } else {
+                        "Contract changed — test may need updating".into()
+                    },
+                });
+            }
+        }
 
         // Compute metrics
         let breaking_count = contract_changes.iter().filter(|c| c.breaking).count();
