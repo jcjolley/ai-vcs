@@ -21,6 +21,7 @@ fn test_create_and_get_entity() {
             source: Some("function login() {}".into()),
             file_path: Some("src/auth/login.ts".into()),
             version_ns: None,
+            intent: None,
         })
         .unwrap();
 
@@ -47,6 +48,7 @@ fn test_get_entity_by_name() {
             source: None,
             file_path: None,
             version_ns: None,
+            intent: None,
         })
         .unwrap();
 
@@ -67,6 +69,7 @@ fn test_duplicate_entity_name_rejected() {
         source: None,
         file_path: None,
         version_ns: None,
+        intent: None,
     })
     .unwrap();
 
@@ -77,6 +80,7 @@ fn test_duplicate_entity_name_rejected() {
         source: None,
         file_path: None,
         version_ns: None,
+        intent: None,
     });
 
     assert!(matches!(result, Err(AivcsError::DuplicateEntityName(_))));
@@ -92,6 +96,7 @@ fn test_versioned_entities_allowed() {
         source: None,
         file_path: None,
         version_ns: Some("v1".into()),
+        intent: None,
     })
     .unwrap();
 
@@ -104,6 +109,7 @@ fn test_versioned_entities_allowed() {
             source: None,
             file_path: None,
             version_ns: Some("v2".into()),
+            intent: None,
         })
         .unwrap();
 
@@ -121,6 +127,7 @@ fn test_update_entity_basic() {
             source: None,
             file_path: None,
             version_ns: None,
+            intent: None,
         })
         .unwrap();
 
@@ -152,6 +159,7 @@ fn test_update_entity_rename_tracks_history() {
             source: None,
             file_path: None,
             version_ns: None,
+            intent: None,
         })
         .unwrap();
 
@@ -190,6 +198,7 @@ fn test_delete_entity() {
             source: None,
             file_path: None,
             version_ns: None,
+            intent: None,
         })
         .unwrap();
 
@@ -208,6 +217,7 @@ fn test_list_entities_with_filters() {
         source: Some("fn login()".into()),
         file_path: None,
         version_ns: None,
+        intent: None,
     })
     .unwrap();
     db.create_entity(EntityInput {
@@ -217,6 +227,7 @@ fn test_list_entities_with_filters() {
         source: None,
         file_path: None,
         version_ns: None,
+        intent: None,
     })
     .unwrap();
     db.create_entity(EntityInput {
@@ -226,6 +237,7 @@ fn test_list_entities_with_filters() {
         source: None,
         file_path: None,
         version_ns: None,
+        intent: None,
     })
     .unwrap();
 
@@ -256,6 +268,7 @@ fn test_entity_state_transitions_valid() {
             source: None,
             file_path: None,
             version_ns: None,
+            intent: None,
         })
         .unwrap();
     assert_eq!(entity.state, EntityState::Defined);
@@ -308,6 +321,7 @@ fn test_entity_state_transition_invalid() {
             source: None,
             file_path: None,
             version_ns: None,
+            intent: None,
         })
         .unwrap();
 
@@ -336,6 +350,7 @@ fn test_deprecated_is_terminal() {
             source: None,
             file_path: None,
             version_ns: None,
+            intent: None,
         })
         .unwrap();
 
@@ -377,6 +392,7 @@ fn test_parent_child_entities() {
             source: None,
             file_path: None,
             version_ns: None,
+            intent: None,
         })
         .unwrap();
 
@@ -388,6 +404,7 @@ fn test_parent_child_entities() {
             source: None,
             file_path: None,
             version_ns: None,
+            intent: None,
         })
         .unwrap();
 
@@ -415,6 +432,7 @@ fn test_create_and_query_relationships() {
             source: None,
             file_path: None,
             version_ns: None,
+            intent: None,
         })
         .unwrap();
     let callee = db
@@ -425,6 +443,7 @@ fn test_create_and_query_relationships() {
             source: None,
             file_path: None,
             version_ns: None,
+            intent: None,
         })
         .unwrap();
 
@@ -458,6 +477,7 @@ fn test_relationship_with_metadata() {
             source: None,
             file_path: None,
             version_ns: None,
+            intent: None,
         })
         .unwrap();
     let e2 = db
@@ -468,6 +488,7 @@ fn test_relationship_with_metadata() {
             source: None,
             file_path: None,
             version_ns: None,
+            intent: None,
         })
         .unwrap();
 
@@ -496,6 +517,7 @@ fn test_relationship_ordinals() {
             source: None,
             file_path: None,
             version_ns: None,
+            intent: None,
         })
         .unwrap();
 
@@ -546,6 +568,7 @@ fn test_delete_relationship() {
             source: None,
             file_path: None,
             version_ns: None,
+            intent: None,
         })
         .unwrap();
     let e2 = db
@@ -556,6 +579,7 @@ fn test_delete_relationship() {
             source: None,
             file_path: None,
             version_ns: None,
+            intent: None,
         })
         .unwrap();
 
@@ -585,6 +609,7 @@ fn test_cascade_delete_relationships() {
             source: None,
             file_path: None,
             version_ns: None,
+            intent: None,
         })
         .unwrap();
     let e2 = db
@@ -595,6 +620,7 @@ fn test_cascade_delete_relationships() {
             source: None,
             file_path: None,
             version_ns: None,
+            intent: None,
         })
         .unwrap();
 
@@ -650,6 +676,7 @@ fn test_type_node_linked_to_entity() {
             source: Some("interface User { name: string }".into()),
             file_path: None,
             version_ns: None,
+            intent: None,
         })
         .unwrap();
 
@@ -695,6 +722,7 @@ fn test_create_transaction_chain() {
         .create_chain(ChainInput {
             chain_type: ChainType::Transaction,
             name: "Add login feature".into(),
+            author: None,
         })
         .unwrap();
 
@@ -712,6 +740,7 @@ fn test_create_exploration_chain() {
         .create_chain(ChainInput {
             chain_type: ChainType::Exploration,
             name: "Exploring auth refactor".into(),
+            author: None,
         })
         .unwrap();
 
@@ -726,6 +755,7 @@ fn test_create_propagation_chain() {
         .create_chain(ChainInput {
             chain_type: ChainType::Propagation,
             name: "Ingest src/auth".into(),
+            author: None,
         })
         .unwrap();
 
@@ -740,6 +770,7 @@ fn test_chain_phase_transitions() {
         .create_chain(ChainInput {
             chain_type: ChainType::Transaction,
             name: "Test chain".into(),
+            author: None,
         })
         .unwrap();
 
@@ -771,6 +802,7 @@ fn test_chain_terminal_state_blocks_update() {
         .create_chain(ChainInput {
             chain_type: ChainType::Exploration,
             name: "Test".into(),
+            author: None,
         })
         .unwrap();
 
@@ -788,6 +820,7 @@ fn test_chain_entities_tracking() {
         .create_chain(ChainInput {
             chain_type: ChainType::Exploration,
             name: "Test".into(),
+            author: None,
         })
         .unwrap();
 
@@ -799,6 +832,7 @@ fn test_chain_entities_tracking() {
             source: None,
             file_path: None,
             version_ns: None,
+            intent: None,
         })
         .unwrap();
     let e2 = db
@@ -809,6 +843,7 @@ fn test_chain_entities_tracking() {
             source: None,
             file_path: None,
             version_ns: None,
+            intent: None,
         })
         .unwrap();
 
@@ -826,16 +861,19 @@ fn test_list_chains_with_filters() {
     db.create_chain(ChainInput {
         chain_type: ChainType::Transaction,
         name: "TX 1".into(),
+        author: None,
     })
     .unwrap();
     db.create_chain(ChainInput {
         chain_type: ChainType::Exploration,
         name: "EXP 1".into(),
+        author: None,
     })
     .unwrap();
     db.create_chain(ChainInput {
         chain_type: ChainType::Exploration,
         name: "EXP 2".into(),
+        author: None,
     })
     .unwrap();
 
@@ -868,12 +906,14 @@ fn test_create_and_get_adr() {
             source: None,
             file_path: None,
             version_ns: None,
+            intent: None,
         })
         .unwrap();
     let chain = db
         .create_chain(ChainInput {
             chain_type: ChainType::Transaction,
             name: "Add login".into(),
+            author: None,
         })
         .unwrap();
 
@@ -927,12 +967,14 @@ fn test_bugfix_adr_requires_root_cause() {
             source: None,
             file_path: None,
             version_ns: None,
+            intent: None,
         })
         .unwrap();
     let chain = db
         .create_chain(ChainInput {
             chain_type: ChainType::Transaction,
             name: "Fix login".into(),
+            author: None,
         })
         .unwrap();
 
@@ -979,12 +1021,14 @@ fn test_chain_adr_link() {
             source: None,
             file_path: None,
             version_ns: None,
+            intent: None,
         })
         .unwrap();
     let chain = db
         .create_chain(ChainInput {
             chain_type: ChainType::Transaction,
             name: "Add login".into(),
+            author: None,
         })
         .unwrap();
     let adr = db
@@ -1021,12 +1065,14 @@ fn test_entity_snapshot_creation() {
             source: Some("function login() {}".into()),
             file_path: Some("src/auth.ts".into()),
             version_ns: None,
+            intent: None,
         })
         .unwrap();
     let chain = db
         .create_chain(ChainInput {
             chain_type: ChainType::Exploration,
             name: "test".into(),
+            author: None,
         })
         .unwrap();
 
@@ -1052,12 +1098,14 @@ fn test_multiple_snapshots_ordered_by_time() {
             source: Some("v1".into()),
             file_path: None,
             version_ns: None,
+            intent: None,
         })
         .unwrap();
     let chain = db
         .create_chain(ChainInput {
             chain_type: ChainType::Exploration,
             name: "test".into(),
+            author: None,
         })
         .unwrap();
 
@@ -1109,6 +1157,7 @@ fn test_chain_commit_increments_version() {
         .create_chain(ChainInput {
             chain_type: ChainType::Exploration,
             name: "Test".into(),
+            author: None,
         })
         .unwrap();
     assert_eq!(chain.base_version, 0);
@@ -1124,6 +1173,7 @@ fn test_chain_commit_increments_version() {
         .create_chain(ChainInput {
             chain_type: ChainType::Exploration,
             name: "Test 2".into(),
+            author: None,
         })
         .unwrap();
     assert_eq!(chain2.base_version, 1);
@@ -1142,6 +1192,7 @@ fn test_full_exploration_chain_workflow() {
         .create_chain(ChainInput {
             chain_type: ChainType::Exploration,
             name: "Building auth".into(),
+            author: None,
         })
         .unwrap();
     assert_eq!(chain.phase, ChainPhase::Implement);
@@ -1155,6 +1206,7 @@ fn test_full_exploration_chain_workflow() {
             source: Some("function login(email: string, password: string): Promise<User> {}".into()),
             file_path: Some("src/auth/login.ts".into()),
             version_ns: None,
+            intent: None,
         })
         .unwrap();
     db.add_chain_entity(&chain.id, &login.id).unwrap();

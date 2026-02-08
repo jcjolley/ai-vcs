@@ -3,7 +3,7 @@ use std::path::Path;
 use crate::error::{AivcsError, Result};
 use crate::model::*;
 use crate::parser::LanguageParser;
-use crate::storage::SqliteStorage;
+use crate::storage::Storage;
 
 use super::conflict;
 use super::validation::validate_test_proves;
@@ -17,6 +17,7 @@ use super::validation::validate_test_proves;
 pub struct BeginInput {
     pub chain_type: ChainType,
     pub name: String,
+    pub author: Option<String>,
 }
 
 /// Input for the DEFINE phase: create entity + ADR.
@@ -61,11 +62,11 @@ pub struct Savepoint {
 // ================================================================
 
 pub struct CommitPipeline<'a> {
-    storage: &'a SqliteStorage,
+    storage: &'a dyn Storage,
 }
 
 impl<'a> CommitPipeline<'a> {
-    pub fn new(storage: &'a SqliteStorage) -> Self {
+    pub fn new(storage: &'a dyn Storage) -> Self {
         Self { storage }
     }
 
@@ -74,6 +75,7 @@ impl<'a> CommitPipeline<'a> {
         let chain = self.storage.create_chain(ChainInput {
             chain_type: input.chain_type,
             name: input.name,
+            author: input.author,
         })?;
 
         Ok(TransactionContext {
@@ -126,6 +128,7 @@ impl<'a> CommitPipeline<'a> {
                     source: None,
                     file_path: input.file_path,
                     version_ns: None,
+                    intent: None,
                 })?;
                 ctx.created_entities.push(entity.id.clone());
                 entity
@@ -398,6 +401,7 @@ impl<'a> CommitPipeline<'a> {
                     state: Some(original.state),
                     version_ns: Some(original.version_ns),
                     file_path: Some(original.file_path),
+                    intent: Some(original.intent),
                     leading_comments: Some(original.leading_comments),
                     trailing_comments: Some(original.trailing_comments),
                 },
@@ -484,6 +488,7 @@ impl<'a> CommitPipeline<'a> {
                         state: Some(original.state),
                         version_ns: Some(original.version_ns.clone()),
                         file_path: Some(original.file_path.clone()),
+                        intent: Some(original.intent.clone()),
                         leading_comments: Some(original.leading_comments.clone()),
                         trailing_comments: Some(original.trailing_comments.clone()),
                     },
@@ -529,6 +534,7 @@ impl<'a> CommitPipeline<'a> {
         self.begin(BeginInput {
             chain_type: ChainType::Exploration,
             name: name.to_string(),
+            author: None,
         })
     }
 
@@ -562,6 +568,7 @@ impl<'a> CommitPipeline<'a> {
                     source: None,
                     file_path: file_path.map(|s| s.to_string()),
                     version_ns: None,
+                    intent: None,
                 })?;
                 ctx.created_entities.push(entity.id.clone());
                 entity

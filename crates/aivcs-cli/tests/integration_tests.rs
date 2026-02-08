@@ -77,10 +77,10 @@ export function multiply(x: number, y: number): number {
     assert_eq!(result["status"], "ingested");
     assert_eq!(result["new_entities"].as_array().unwrap().len(), 2);
 
-    // 4. List entities
+    // 4. List entities (2 functions + 1 module)
     let result = run_aivcs_json(&["list"], root);
     let entities = result["entities"].as_array().unwrap();
-    assert_eq!(entities.len(), 2);
+    assert_eq!(entities.len(), 3);
 
     // 5. Get specific entity
     let result = run_aivcs_json(&["get", "math.add"], root);

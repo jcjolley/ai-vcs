@@ -18,6 +18,7 @@ fn create_entity(db: &SqliteStorage, name: &str, kind: EntityKind) -> Entity {
         source: None,
         file_path: None,
         version_ns: None,
+        intent: None,
     })
     .unwrap()
 }
@@ -248,6 +249,7 @@ fn test_whatif_no_changes() {
             source: Some("function login(email: string): boolean { return true; }".into()),
             file_path: Some("src/auth.ts".into()),
             version_ns: None,
+            intent: None,
         })
         .unwrap();
 
@@ -299,6 +301,7 @@ fn test_whatif_breaking_param_added() {
             source: Some("function login(email: string): boolean { return true; }".into()),
             file_path: Some("src/auth.ts".into()),
             version_ns: None,
+            intent: None,
         })
         .unwrap();
 
@@ -361,6 +364,7 @@ fn test_whatif_return_type_changed() {
             source: Some("function login(): boolean { return true; }".into()),
             file_path: Some("src/auth.ts".into()),
             version_ns: None,
+            intent: None,
         })
         .unwrap();
 

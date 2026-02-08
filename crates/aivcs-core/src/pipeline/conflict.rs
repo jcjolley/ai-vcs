@@ -1,5 +1,5 @@
 use crate::error::Result;
-use crate::storage::SqliteStorage;
+use crate::storage::Storage;
 
 /// What kind of conflict was detected.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,7 +31,7 @@ impl ConflictResult {
 /// Run both conflict checks for a chain.
 /// Returns the first conflict found (version-based takes priority).
 pub fn detect_conflicts(
-    storage: &SqliteStorage,
+    storage: &dyn Storage,
     chain_id: &str,
     base_version: i64,
 ) -> Result<ConflictResult> {

@@ -117,6 +117,7 @@ mod tests {
             state: EntityState::Implemented,
             version_ns: None,
             file_path: Some("src/test.ts".into()),
+            intent: None,
             leading_comments: leading.map(|s| s.to_string()),
             trailing_comments: trailing.map(|s| s.to_string()),
             created_at: 0,

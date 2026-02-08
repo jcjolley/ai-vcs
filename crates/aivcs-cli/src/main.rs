@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 use aivcs_core::model::*;
-use aivcs_core::storage::SqliteStorage;
+use aivcs_core::storage::{SqliteStorage, Storage};
 
 /// AI-VCS: Entity-first version control for AI-assisted development
 #[derive(Parser)]
@@ -29,6 +29,12 @@ enum Commands {
         /// Project name
         #[arg(long)]
         name: Option<String>,
+        /// Storage backend: sqlite (default) or postgresql
+        #[arg(long, default_value = "sqlite")]
+        backend: String,
+        /// PostgreSQL connection string (required when --backend=postgresql)
+        #[arg(long)]
+        pg_url: Option<String>,
     },
 
     /// Get a single entity by name or ID
@@ -68,16 +74,19 @@ enum Commands {
     /// Check for drift between snapshots and disk files
     Drift,
 
-    /// Ingest a file from disk into the entity graph
+    /// Ingest files from disk into the entity graph
     Ingest {
-        /// File path to ingest
-        file: String,
-        /// Language (typescript or rust)
-        #[arg(long, default_value = "typescript")]
-        lang: String,
+        /// File path to ingest (required unless --recursive)
+        file: Option<String>,
+        /// Language (typescript or rust) — auto-detected with --recursive
+        #[arg(long)]
+        lang: Option<String>,
         /// Override: mark ingested entities as IMPLEMENTED (default: DEFINED)
         #[arg(long)]
         force: bool,
+        /// Recursively ingest all files in the project
+        #[arg(long)]
+        recursive: bool,
     },
 
     /// Show entity change history
@@ -95,7 +104,7 @@ fn main() -> Result<()> {
     });
 
     match cli.command {
-        Commands::Init { name } => cmd_init(&root, name.as_deref(), cli.json),
+        Commands::Init { name, backend, pg_url } => cmd_init(&root, name.as_deref(), &backend, pg_url.as_deref(), cli.json),
         Commands::Get {
             name,
             source,
@@ -105,31 +114,73 @@ fn main() -> Result<()> {
         Commands::Status => cmd_status(&root, cli.json),
         Commands::Render { file, materialize } => cmd_render(&root, &file, materialize, cli.json),
         Commands::Drift => cmd_drift(&root, cli.json),
-        Commands::Ingest { file, lang, force } => cmd_ingest(&root, &file, &lang, force, cli.json),
+        Commands::Ingest { file, lang, force, recursive } => {
+            if recursive {
+                cmd_ingest_recursive(&root, force, cli.json)
+            } else {
+                let file = file.unwrap_or_else(|| {
+                    eprintln!("Error: <FILE> is required unless --recursive is specified");
+                    std::process::exit(1);
+                });
+                let lang = lang.unwrap_or_else(|| "typescript".to_string());
+                cmd_ingest(&root, &file, &lang, force, cli.json)
+            }
+        }
         Commands::History { name } => cmd_history(&root, &name, cli.json),
     }
 }
 
-fn open_db(root: &Path) -> Result<SqliteStorage> {
-    let db_path = root.join(".aivcs/aivcs.db");
-    if !db_path.exists() {
-        anyhow::bail!(
-            "not an AI-VCS project (no .aivcs/aivcs.db). Run `aivcs init` first."
-        );
+fn open_db(root: &Path) -> Result<Box<dyn Storage>> {
+    // Try to load config
+    let config = aivcs_core::config::AivcsConfig::load(root);
+
+    match config {
+        Ok(cfg) if cfg.is_postgresql() => {
+            // Check for AIVCS_PG_URL env var override
+            let connection = std::env::var("AIVCS_PG_URL")
+                .ok()
+                .or(cfg.storage.connection)
+                .context("PostgreSQL backend requires a connection string (set in config or AIVCS_PG_URL)")?;
+
+            #[cfg(feature = "postgresql")]
+            {
+                let storage = aivcs_core::storage::PostgresStorage::connect_with_schema(
+                    &connection,
+                    &cfg.storage.schema,
+                )
+                .context("failed to connect to PostgreSQL")?;
+                Ok(Box::new(storage))
+            }
+            #[cfg(not(feature = "postgresql"))]
+            {
+                let _ = connection;
+                anyhow::bail!("PostgreSQL backend requires the 'postgresql' feature. Rebuild with: cargo build --features postgresql");
+            }
+        }
+        _ => {
+            // Default: SQLite
+            let db_path = root.join(".aivcs/aivcs.db");
+            if !db_path.exists() {
+                anyhow::bail!(
+                    "not an AI-VCS project (no .aivcs/aivcs.db). Run `aivcs init` first."
+                );
+            }
+            let storage = SqliteStorage::open(&db_path).context("failed to open database")?;
+            Ok(Box::new(storage))
+        }
     }
-    SqliteStorage::open(&db_path).context("failed to open database")
 }
 
 // ================================================================
 // Commands
 // ================================================================
 
-fn cmd_init(root: &Path, name: Option<&str>, json: bool) -> Result<()> {
+fn cmd_init(root: &Path, name: Option<&str>, backend: &str, pg_url: Option<&str>, json: bool) -> Result<()> {
     let aivcs_dir = root.join(".aivcs");
     std::fs::create_dir_all(&aivcs_dir)?;
 
-    let db_path = aivcs_dir.join("aivcs.db");
-    if db_path.exists() {
+    let config_path = aivcs_dir.join("config.toml");
+    if config_path.exists() {
         if json {
             println!(
                 "{}",
@@ -141,8 +192,32 @@ fn cmd_init(root: &Path, name: Option<&str>, json: bool) -> Result<()> {
         return Ok(());
     }
 
-    // Create database
-    let db = SqliteStorage::open(&db_path)?;
+    // Validate backend
+    if backend != "sqlite" && backend != "postgresql" {
+        anyhow::bail!("Invalid backend '{}'. Use 'sqlite' or 'postgresql'.", backend);
+    }
+
+    if backend == "postgresql" && pg_url.is_none() {
+        anyhow::bail!("--pg-url is required when --backend=postgresql");
+    }
+
+    // Create database based on backend
+    let db: Box<dyn Storage> = if backend == "postgresql" {
+        #[cfg(feature = "postgresql")]
+        {
+            let storage = aivcs_core::storage::PostgresStorage::connect(pg_url.unwrap())
+                .context("failed to connect to PostgreSQL")?;
+            Box::new(storage)
+        }
+        #[cfg(not(feature = "postgresql"))]
+        {
+            anyhow::bail!("PostgreSQL backend requires the 'postgresql' feature. Rebuild with: cargo build --features postgresql");
+        }
+    } else {
+        let db_path = aivcs_dir.join("aivcs.db");
+        let storage = SqliteStorage::open(&db_path)?;
+        Box::new(storage)
+    };
 
     // Seed primitive types for TypeScript
     let ts_primitives = [
@@ -178,12 +253,30 @@ fn cmd_init(root: &Path, name: Option<&str>, json: bool) -> Result<()> {
         });
     }
 
-    // Write default config
+    // Write config
     let project_name = name.unwrap_or_else(|| {
         root.file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("project")
     });
+
+    let storage_section = if backend == "postgresql" {
+        format!(
+            r#"[storage]
+backend = "postgresql"
+connection = "{}"
+schema = "aivcs"
+db_path = ".aivcs/aivcs.db"
+"#,
+            pg_url.unwrap()
+        )
+    } else {
+        r#"[storage]
+backend = "sqlite"
+db_path = ".aivcs/aivcs.db"
+"#
+        .to_string()
+    };
 
     let config = format!(
         r#"[project]
@@ -205,11 +298,15 @@ backend = "onnx"
 model = "all-MiniLM-L6-v2"
 dimension = 384
 
-[storage]
-db_path = ".aivcs/aivcs.db"
-"#
+{storage_section}"#
     );
-    std::fs::write(aivcs_dir.join("config.toml"), config)?;
+    std::fs::write(&config_path, config)?;
+
+    let db_display = if backend == "postgresql" {
+        format!("PostgreSQL ({})", pg_url.unwrap())
+    } else {
+        ".aivcs/aivcs.db".to_string()
+    };
 
     if json {
         println!(
@@ -218,11 +315,13 @@ db_path = ".aivcs/aivcs.db"
                 "status": "initialized",
                 "path": root.display().to_string(),
                 "project_name": project_name,
+                "backend": backend,
             })
         );
     } else {
         println!("Initialized AI-VCS project '{}' at {}", project_name, root.display());
-        println!("  Database: .aivcs/aivcs.db");
+        println!("  Backend:  {}", backend);
+        println!("  Database: {}", db_display);
         println!("  Config:   .aivcs/config.toml");
     }
 
@@ -542,6 +641,54 @@ fn cmd_ingest(root: &Path, file_path: &str, lang: &str, force: bool, json: bool)
             println!("  Unchanged: {}", unchanged);
         }
         println!("  Chain: {}", result.chain_id);
+    }
+
+    Ok(())
+}
+
+fn cmd_ingest_recursive(root: &Path, force: bool, json: bool) -> Result<()> {
+    let db = open_db(root)?;
+
+    let result = aivcs_core::ingest::ingest_project(&db, root, force)?;
+
+    if json {
+        let file_summaries: Vec<serde_json::Value> = result.file_results.iter().map(|r| {
+            serde_json::json!({
+                "file_path": r.file_path,
+                "chain_id": r.chain_id,
+                "new_entities": r.new_entities.len(),
+                "updated_entities": r.updated_entities.len(),
+            })
+        }).collect();
+
+        let error_summaries: Vec<serde_json::Value> = result.errors.iter().map(|(path, err)| {
+            serde_json::json!({ "file_path": path, "error": err })
+        }).collect();
+
+        println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+            "status": "complete",
+            "files_processed": result.files_processed,
+            "files_skipped": result.files_skipped,
+            "total_new_entities": result.total_new_entities,
+            "total_updated_entities": result.total_updated_entities,
+            "files": file_summaries,
+            "errors": error_summaries,
+        }))?);
+    } else {
+        println!("Recursive ingest complete");
+        println!("  Files processed: {}", result.files_processed);
+        if result.files_skipped > 0 {
+            println!("  Files skipped:   {} (errors)", result.files_skipped);
+        }
+        println!("  New entities:    {}", result.total_new_entities);
+        println!("  Updated:         {}", result.total_updated_entities);
+
+        if !result.errors.is_empty() {
+            println!("\nErrors:");
+            for (path, err) in &result.errors {
+                println!("  {} — {}", path, err);
+            }
+        }
     }
 
     Ok(())

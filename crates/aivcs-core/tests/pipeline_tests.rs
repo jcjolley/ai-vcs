@@ -23,6 +23,7 @@ fn test_full_transaction_pipeline() {
         .begin(BeginInput {
             chain_type: ChainType::Transaction,
             name: "Add login function".into(),
+            author: None,
         })
         .unwrap();
 
@@ -115,6 +116,7 @@ fn test_define_wrong_phase() {
         .begin(BeginInput {
             chain_type: ChainType::Exploration, // starts in IMPLEMENT
             name: "explore".into(),
+            author: None,
         })
         .unwrap();
 
@@ -153,6 +155,7 @@ fn test_specify_wrong_phase() {
         .begin(BeginInput {
             chain_type: ChainType::Transaction,
             name: "test".into(),
+            author: None,
         })
         .unwrap();
 
@@ -184,6 +187,7 @@ fn test_commit_wrong_phase() {
         .begin(BeginInput {
             chain_type: ChainType::Transaction,
             name: "test".into(),
+            author: None,
         })
         .unwrap();
 
@@ -211,6 +215,7 @@ fn test_rollback_undoes_all_changes() {
         .begin(BeginInput {
             chain_type: ChainType::Transaction,
             name: "will rollback".into(),
+            author: None,
         })
         .unwrap();
 
@@ -260,6 +265,7 @@ fn test_rollback_restores_existing_entity() {
             source: Some("function login() { return null; }".into()),
             file_path: Some("src/auth.ts".into()),
             version_ns: None,
+            intent: None,
         })
         .unwrap();
 
@@ -279,6 +285,7 @@ fn test_rollback_restores_existing_entity() {
         .begin(BeginInput {
             chain_type: ChainType::Exploration,
             name: "modify login".into(),
+            author: None,
         })
         .unwrap();
 
@@ -570,6 +577,7 @@ fn test_bugfix_requires_root_cause() {
         .begin(BeginInput {
             chain_type: ChainType::Transaction,
             name: "fix bug".into(),
+            author: None,
         })
         .unwrap();
 
@@ -605,6 +613,7 @@ fn test_empty_acceptance_criteria() {
         .begin(BeginInput {
             chain_type: ChainType::Transaction,
             name: "bad define".into(),
+            author: None,
         })
         .unwrap();
 
@@ -646,6 +655,7 @@ fn test_specify_with_invalid_proves() {
         .begin(BeginInput {
             chain_type: ChainType::Transaction,
             name: "test proves".into(),
+            author: None,
         })
         .unwrap();
 
@@ -751,6 +761,7 @@ fn test_define_reuses_existing_entity() {
             source: None,
             file_path: None,
             version_ns: None,
+            intent: None,
         })
         .unwrap();
 
@@ -758,6 +769,7 @@ fn test_define_reuses_existing_entity() {
         .begin(BeginInput {
             chain_type: ChainType::Transaction,
             name: "modify login".into(),
+            author: None,
         })
         .unwrap();
 

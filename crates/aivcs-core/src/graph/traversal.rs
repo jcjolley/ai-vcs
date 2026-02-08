@@ -2,7 +2,7 @@ use std::collections::{HashSet, VecDeque};
 
 use crate::error::Result;
 use crate::model::*;
-use crate::storage::SqliteStorage;
+use crate::storage::Storage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TraversalDirection {
@@ -21,11 +21,11 @@ pub struct TraversalResult {
 }
 
 pub struct GraphTraversal<'a> {
-    storage: &'a SqliteStorage,
+    storage: &'a dyn Storage,
 }
 
 impl<'a> GraphTraversal<'a> {
-    pub fn new(storage: &'a SqliteStorage) -> Self {
+    pub fn new(storage: &'a dyn Storage) -> Self {
         Self { storage }
     }
 

@@ -1,5 +1,6 @@
 pub mod model;
 pub mod error;
+pub mod config;
 pub mod storage;
 pub mod parser;
 pub mod graph;

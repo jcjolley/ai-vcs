@@ -1,6 +1,6 @@
 use crate::error::Result;
 use crate::model::*;
-use crate::storage::SqliteStorage;
+use crate::storage::Storage;
 
 /// A diff between two versions of an entity.
 #[derive(Debug, Clone)]
@@ -26,7 +26,7 @@ pub enum ChangeType {
 }
 
 /// Diff the current entity state against its most recent snapshot.
-pub fn diff_entity(storage: &SqliteStorage, entity_id: &str) -> Result<Option<EntityDiff>> {
+pub fn diff_entity(storage: &dyn Storage, entity_id: &str) -> Result<Option<EntityDiff>> {
     let entity = match storage.get_entity(entity_id)? {
         Some(e) => e,
         None => return Ok(None),
@@ -112,7 +112,7 @@ pub fn diff_snapshots(older: &EntitySnapshot, newer: &EntitySnapshot) -> EntityD
 
 /// Get the history of an entity (all snapshots + current diff).
 pub fn entity_history(
-    storage: &SqliteStorage,
+    storage: &dyn Storage,
     entity_id: &str,
 ) -> Result<Vec<EntityDiff>> {
     let snapshots = storage.get_entity_snapshots(entity_id)?;
@@ -148,6 +148,7 @@ mod tests {
             source: Some("fn foo() {}".into()),
             file_path: Some("src/lib.rs".into()),
             version_ns: None,
+            intent: None,
             snapshot_at: 1000,
         };
         let newer = EntitySnapshot {
@@ -160,6 +161,7 @@ mod tests {
             source: Some("fn foo() { 42 }".into()),
             file_path: Some("src/lib.rs".into()),
             version_ns: None,
+            intent: None,
             snapshot_at: 2000,
         };
 
@@ -181,6 +183,7 @@ mod tests {
             source: Some("fn old_name() {}".into()),
             file_path: None,
             version_ns: None,
+            intent: None,
             snapshot_at: 1000,
         };
         let newer = EntitySnapshot {
@@ -193,6 +196,7 @@ mod tests {
             source: Some("fn new_name() {}".into()),
             file_path: None,
             version_ns: None,
+            intent: None,
             snapshot_at: 2000,
         };
 
@@ -214,6 +218,7 @@ mod tests {
             source: None,
             file_path: None,
             version_ns: None,
+            intent: None,
             snapshot_at: 1000,
         };
         let newer = EntitySnapshot {
@@ -226,6 +231,7 @@ mod tests {
             source: None,
             file_path: None,
             version_ns: None,
+            intent: None,
             snapshot_at: 2000,
         };
 

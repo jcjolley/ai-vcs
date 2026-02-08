@@ -61,6 +61,9 @@ impl LanguageParser for RustParser {
             extract_entity_data_flow(entity, &mut types, &mut relationships);
         }
 
+        // Extract impl Trait for Type relationships by analyzing method names
+        extract_impl_relationships(&result.entities, &mut relationships);
+
         ExtractionResult {
             entities: result.entities.clone(),
             types,
@@ -151,6 +154,8 @@ fn extract_function(node: Node, source: &[u8], module_name: &str) -> Option<Pars
         signature: Some(signature),
         type_definition: None,
         children: Vec::new(),
+        implements: Vec::new(),
+        extends: Vec::new(),
     })
 }
 
@@ -172,6 +177,8 @@ fn extract_struct(node: Node, source: &[u8], module_name: &str) -> Option<Parsed
             source: node_text(node, source),
         }),
         children: Vec::new(),
+        implements: Vec::new(),
+        extends: Vec::new(),
     })
 }
 
@@ -193,6 +200,8 @@ fn extract_enum(node: Node, source: &[u8], module_name: &str) -> Option<ParsedEn
             source: node_text(node, source),
         }),
         children: Vec::new(),
+        implements: Vec::new(),
+        extends: Vec::new(),
     })
 }
 
@@ -230,7 +239,25 @@ fn extract_trait(
                         signature: Some(signature),
                         type_definition: None,
                         children: Vec::new(),
+                        implements: Vec::new(),
+                        extends: Vec::new(),
                     });
+                }
+            }
+        }
+    }
+
+    // Extract supertrait bounds (trait Foo: Bar + Baz)
+    let mut extends = Vec::new();
+
+    // Look for trait_bounds in children
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if child.kind() == "trait_bounds" {
+            let mut bounds_cursor = child.walk();
+            for bound_child in child.children(&mut bounds_cursor) {
+                if bound_child.kind() == "type_identifier" {
+                    extends.push(node_text(bound_child, source));
                 }
             }
         }
@@ -254,6 +281,8 @@ fn extract_trait(
             source: node_text(node, source),
         }),
         children,
+        implements: Vec::new(),
+        extends,
     });
 }
 
@@ -298,6 +327,8 @@ fn extract_impl(
                         signature: Some(signature),
                         type_definition: None,
                         children: Vec::new(),
+                        implements: Vec::new(),
+                        extends: Vec::new(),
                     });
                 }
             }
@@ -323,6 +354,8 @@ fn extract_type_alias(node: Node, source: &[u8], module_name: &str) -> Option<Pa
             source: node_text(node, source),
         }),
         children: Vec::new(),
+        implements: Vec::new(),
+        extends: Vec::new(),
     })
 }
 
@@ -340,6 +373,8 @@ fn extract_macro(node: Node, source: &[u8], module_name: &str) -> Option<ParsedE
         signature: None,
         type_definition: None,
         children: Vec::new(),
+        implements: Vec::new(),
+        extends: Vec::new(),
     })
 }
 
@@ -487,6 +522,55 @@ fn extract_use(node: Node, source: &[u8]) -> Option<ImportInfo> {
 // Data Flow Extraction
 // ================================================================
 
+/// Extract impl Trait for Type relationships by analyzing method names.
+/// Methods from trait impls have names like "module.Type::Trait.method".
+/// We create Implements relationships from Type to Trait.
+fn extract_impl_relationships(
+    entities: &[ParsedEntity],
+    relationships: &mut Vec<Relationship>,
+) {
+    use std::collections::HashSet;
+    let mut seen = HashSet::new();
+
+    for entity in entities {
+        if entity.kind == EntityKind::Method {
+            // Check if name contains "::" indicating a trait impl
+            if let Some(double_colon_pos) = entity.name.find("::") {
+                // Name format: "module.Type::Trait.method"
+                // Extract Type and Trait
+                let before_double_colon = &entity.name[..double_colon_pos];
+                let after_double_colon = &entity.name[double_colon_pos + 2..];
+
+                // before_double_colon = "module.Type"
+                // after_double_colon = "Trait.method"
+
+                if let Some(dot_pos) = after_double_colon.find('.') {
+                    let trait_name = &after_double_colon[..dot_pos];
+
+                    // Extract module from before_double_colon
+                    let module_path = before_double_colon.rsplitn(2, '.').nth(1).unwrap_or("");
+                    let trait_qualified = if module_path.is_empty() {
+                        trait_name.to_string()
+                    } else {
+                        format!("{}.{}", module_path, trait_name)
+                    };
+
+                    let key = (before_double_colon.to_string(), trait_qualified.clone());
+                    if seen.insert(key) {
+                        relationships.push(Relationship {
+                            from_id: before_double_colon.to_string(),
+                            to_id: trait_qualified,
+                            rel_type: RelationshipType::Implements,
+                            ordinal: 0,
+                            metadata: None,
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn extract_entity_data_flow(
     entity: &ParsedEntity,
     types: &mut Vec<TypeNode>,
@@ -556,6 +640,25 @@ fn extract_entity_data_flow(
             to_id: type_id,
             rel_type: RelationshipType::Defines,
             ordinal: 0,
+            metadata: None,
+        });
+    }
+
+    // Extends: trait extends supertraits (trait Foo: Bar + Baz)
+    for (i, supertrait_name) in entity.extends.iter().enumerate() {
+        // Extract module path from entity name
+        let module_path = entity.name.rsplitn(2, '.').nth(1).unwrap_or("");
+        let target_entity = if module_path.is_empty() {
+            supertrait_name.clone()
+        } else {
+            format!("{}.{}", module_path, supertrait_name)
+        };
+
+        relationships.push(Relationship {
+            from_id: entity.name.clone(),
+            to_id: target_entity,
+            rel_type: RelationshipType::Extends,
+            ordinal: i as i32,
             metadata: None,
         });
     }

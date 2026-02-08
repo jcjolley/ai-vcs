@@ -14,6 +14,7 @@ fn create_entity(db: &SqliteStorage, name: &str, source: Option<&str>) -> Entity
         source: source.map(|s| s.to_string()),
         file_path: None,
         version_ns: None,
+        intent: None,
     })
     .unwrap()
 }
@@ -31,8 +32,9 @@ fn test_embedding_text_with_source() {
         parent_id: None,
         source: Some("function login(email: string): User {}".into()),
         state: EntityState::Implemented,
-        version_ns: None,
         file_path: None,
+        version_ns: None,
+        intent: None,
         leading_comments: None,
         trailing_comments: None,
         created_at: 0,
@@ -53,8 +55,9 @@ fn test_embedding_text_with_adr() {
         parent_id: None,
         source: Some("function login() {}".into()),
         state: EntityState::Implemented,
-        version_ns: None,
         file_path: None,
+        version_ns: None,
+        intent: None,
         leading_comments: None,
         trailing_comments: None,
         created_at: 0,

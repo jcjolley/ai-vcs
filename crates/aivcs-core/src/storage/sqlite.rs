@@ -4,6 +4,7 @@ use std::path::Path;
 use crate::error::{AivcsError, Result};
 use crate::model::*;
 use crate::storage::migrations;
+use crate::storage::Storage;
 
 /// SQLite-backed storage for AI-VCS.
 pub struct SqliteStorage {
@@ -89,8 +90,8 @@ impl SqliteStorage {
         let now = Self::now_ms();
 
         self.conn.execute(
-            "INSERT INTO entities (id, name, kind, parent_id, source, state, version_ns, file_path, created_at, modified_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'DEFINED', ?6, ?7, ?8, ?9)",
+            "INSERT INTO entities (id, name, kind, parent_id, source, state, version_ns, file_path, intent, created_at, modified_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'DEFINED', ?6, ?7, ?8, ?9, ?10)",
             params![
                 id,
                 input.name,
@@ -99,6 +100,7 @@ impl SqliteStorage {
                 input.source,
                 input.version_ns,
                 input.file_path,
+                input.intent,
                 now,
                 now,
             ],
@@ -112,7 +114,7 @@ impl SqliteStorage {
         self.conn
             .query_row(
                 "SELECT id, name, kind, parent_id, source, state, version_ns, file_path,
-                        leading_comments, trailing_comments, created_at, modified_at
+                        intent, leading_comments, trailing_comments, created_at, modified_at
                  FROM entities WHERE id = ?1",
                 params![id],
                 |row| {
@@ -125,10 +127,11 @@ impl SqliteStorage {
                         state: EntityState::from_str(&row.get::<_, String>(5)?).unwrap_or(EntityState::Defined),
                         version_ns: row.get(6)?,
                         file_path: row.get(7)?,
-                        leading_comments: row.get(8)?,
-                        trailing_comments: row.get(9)?,
-                        created_at: row.get(10)?,
-                        modified_at: row.get(11)?,
+                        intent: row.get(8)?,
+                        leading_comments: row.get(9)?,
+                        trailing_comments: row.get(10)?,
+                        created_at: row.get(11)?,
+                        modified_at: row.get(12)?,
                     })
                 },
             )
@@ -140,7 +143,7 @@ impl SqliteStorage {
         self.conn
             .query_row(
                 "SELECT id, name, kind, parent_id, source, state, version_ns, file_path,
-                        leading_comments, trailing_comments, created_at, modified_at
+                        intent, leading_comments, trailing_comments, created_at, modified_at
                  FROM entities WHERE name = ?1 AND version_ns IS ?2",
                 params![name, version_ns],
                 |row| {
@@ -153,10 +156,11 @@ impl SqliteStorage {
                         state: EntityState::from_str(&row.get::<_, String>(5)?).unwrap_or(EntityState::Defined),
                         version_ns: row.get(6)?,
                         file_path: row.get(7)?,
-                        leading_comments: row.get(8)?,
-                        trailing_comments: row.get(9)?,
-                        created_at: row.get(10)?,
-                        modified_at: row.get(11)?,
+                        intent: row.get(8)?,
+                        leading_comments: row.get(9)?,
+                        trailing_comments: row.get(10)?,
+                        created_at: row.get(11)?,
+                        modified_at: row.get(12)?,
                     })
                 },
             )
@@ -198,15 +202,16 @@ impl SqliteStorage {
         let state = updates.state.unwrap_or(existing.state);
         let version_ns = updates.version_ns.unwrap_or(existing.version_ns);
         let file_path = updates.file_path.unwrap_or(existing.file_path);
+        let intent = updates.intent.unwrap_or(existing.intent);
         let leading_comments = updates.leading_comments.unwrap_or(existing.leading_comments);
         let trailing_comments = updates.trailing_comments.unwrap_or(existing.trailing_comments);
         let now = Self::now_ms();
 
         self.conn.execute(
             "UPDATE entities SET name = ?1, kind = ?2, parent_id = ?3, source = ?4,
-                    state = ?5, version_ns = ?6, file_path = ?7,
-                    leading_comments = ?8, trailing_comments = ?9, modified_at = ?10
-             WHERE id = ?11",
+                    state = ?5, version_ns = ?6, file_path = ?7, intent = ?8,
+                    leading_comments = ?9, trailing_comments = ?10, modified_at = ?11
+             WHERE id = ?12",
             params![
                 name,
                 kind.as_str(),
@@ -215,6 +220,7 @@ impl SqliteStorage {
                 state.as_str(),
                 version_ns,
                 file_path,
+                intent,
                 leading_comments,
                 trailing_comments,
                 now,
@@ -241,7 +247,7 @@ impl SqliteStorage {
     ) -> Result<Vec<Entity>> {
         let mut sql = String::from(
             "SELECT id, name, kind, parent_id, source, state, version_ns, file_path,
-                    leading_comments, trailing_comments, created_at, modified_at
+                    intent, leading_comments, trailing_comments, created_at, modified_at
              FROM entities WHERE 1=1",
         );
         let mut param_values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
@@ -276,10 +282,11 @@ impl SqliteStorage {
                     state: EntityState::from_str(&row.get::<_, String>(5)?).unwrap_or(EntityState::Defined),
                     version_ns: row.get(6)?,
                     file_path: row.get(7)?,
-                    leading_comments: row.get(8)?,
-                    trailing_comments: row.get(9)?,
-                    created_at: row.get(10)?,
-                    modified_at: row.get(11)?,
+                    intent: row.get(8)?,
+                    leading_comments: row.get(9)?,
+                    trailing_comments: row.get(10)?,
+                    created_at: row.get(11)?,
+                    modified_at: row.get(12)?,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -443,13 +450,14 @@ impl SqliteStorage {
         };
 
         self.conn.execute(
-            "INSERT INTO chains (id, type, name, phase, started_at, base_version)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO chains (id, type, name, phase, author, started_at, base_version)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 id,
                 input.chain_type.as_str(),
                 input.name,
                 initial_phase.as_str(),
+                input.author,
                 now,
                 base_version,
             ],
@@ -462,7 +470,7 @@ impl SqliteStorage {
     pub fn get_chain(&self, id: &str) -> Result<Option<Chain>> {
         self.conn
             .query_row(
-                "SELECT id, type, name, phase, adr_id, started_at, committed_at, base_version, committed_version
+                "SELECT id, type, name, phase, author, adr_id, started_at, committed_at, base_version, committed_version
                  FROM chains WHERE id = ?1",
                 params![id],
                 Self::row_to_chain,
@@ -515,7 +523,7 @@ impl SqliteStorage {
         phase: Option<ChainPhase>,
     ) -> Result<Vec<Chain>> {
         let mut sql = String::from(
-            "SELECT id, type, name, phase, adr_id, started_at, committed_at, base_version, committed_version
+            "SELECT id, type, name, phase, author, adr_id, started_at, committed_at, base_version, committed_version
              FROM chains WHERE 1=1",
         );
         let mut param_values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
@@ -569,11 +577,12 @@ impl SqliteStorage {
             name: row.get(2)?,
             phase: ChainPhase::from_str(&row.get::<_, String>(3)?)
                 .unwrap_or(ChainPhase::Define),
-            adr_id: row.get(4)?,
-            started_at: row.get(5)?,
-            committed_at: row.get(6)?,
-            base_version: row.get(7)?,
-            committed_version: row.get(8)?,
+            author: row.get(4)?,
+            adr_id: row.get(5)?,
+            started_at: row.get(6)?,
+            committed_at: row.get(7)?,
+            base_version: row.get(8)?,
+            committed_version: row.get(9)?,
         })
     }
 
@@ -722,8 +731,8 @@ impl SqliteStorage {
         let now = Self::now_ms();
 
         self.conn.execute(
-            "INSERT INTO entity_snapshots (id, entity_id, chain_id, name, kind, state, source, file_path, version_ns, snapshot_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT INTO entity_snapshots (id, entity_id, chain_id, name, kind, state, source, file_path, version_ns, intent, snapshot_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 id,
                 entity.id,
@@ -734,6 +743,7 @@ impl SqliteStorage {
                 entity.source,
                 entity.file_path,
                 entity.version_ns,
+                entity.intent,
                 now,
             ],
         )?;
@@ -748,6 +758,7 @@ impl SqliteStorage {
             source: entity.source.clone(),
             file_path: entity.file_path.clone(),
             version_ns: entity.version_ns.clone(),
+            intent: entity.intent.clone(),
             snapshot_at: now,
         })
     }
@@ -853,7 +864,7 @@ impl SqliteStorage {
 
     pub fn get_entity_snapshots(&self, entity_id: &str) -> Result<Vec<EntitySnapshot>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, entity_id, chain_id, name, kind, state, source, file_path, version_ns, snapshot_at
+            "SELECT id, entity_id, chain_id, name, kind, state, source, file_path, version_ns, intent, snapshot_at
              FROM entity_snapshots WHERE entity_id = ?1 ORDER BY snapshot_at DESC",
         )?;
         let snaps = stmt
@@ -868,7 +879,8 @@ impl SqliteStorage {
                     source: row.get(6)?,
                     file_path: row.get(7)?,
                     version_ns: row.get(8)?,
-                    snapshot_at: row.get(9)?,
+                    intent: row.get(9)?,
+                    snapshot_at: row.get(10)?,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -1052,7 +1064,7 @@ impl SqliteStorage {
     pub fn get_entities_for_file(&self, file_path: &str) -> Result<Vec<Entity>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, kind, parent_id, source, state, version_ns, file_path,
-                    leading_comments, trailing_comments, created_at, modified_at
+                    intent, leading_comments, trailing_comments, created_at, modified_at
              FROM entities WHERE file_path = ?1 ORDER BY name",
         )?;
         let entities = stmt
@@ -1066,10 +1078,11 @@ impl SqliteStorage {
                     state: EntityState::from_str(&row.get::<_, String>(5)?).unwrap_or(EntityState::Defined),
                     version_ns: row.get(6)?,
                     file_path: row.get(7)?,
-                    leading_comments: row.get(8)?,
-                    trailing_comments: row.get(9)?,
-                    created_at: row.get(10)?,
-                    modified_at: row.get(11)?,
+                    intent: row.get(8)?,
+                    leading_comments: row.get(9)?,
+                    trailing_comments: row.get(10)?,
+                    created_at: row.get(11)?,
+                    modified_at: row.get(12)?,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -1086,6 +1099,69 @@ impl SqliteStorage {
             .collect::<std::result::Result<Vec<String>, _>>()?;
         Ok(paths)
     }
+}
+
+// ================================================================
+// Storage trait implementation
+// ================================================================
+
+impl Storage for SqliteStorage {
+    fn get_version(&self) -> Result<i64> { self.get_version() }
+    fn increment_version(&self) -> Result<i64> { self.increment_version() }
+
+    fn create_entity(&self, input: EntityInput) -> Result<Entity> { self.create_entity(input) }
+    fn get_entity(&self, id: &str) -> Result<Option<Entity>> { self.get_entity(id) }
+    fn get_entity_by_name(&self, name: &str, version_ns: Option<&str>) -> Result<Option<Entity>> { self.get_entity_by_name(name, version_ns) }
+    fn update_entity(&self, id: &str, updates: EntityUpdate) -> Result<Entity> { self.update_entity(id, updates) }
+    fn delete_entity(&self, id: &str) -> Result<bool> { self.delete_entity(id) }
+    fn list_entities(&self, kind: Option<EntityKind>, state: Option<EntityState>, parent_id: Option<&str>) -> Result<Vec<Entity>> { self.list_entities(kind, state, parent_id) }
+    fn get_entities_for_file(&self, file_path: &str) -> Result<Vec<Entity>> { self.get_entities_for_file(file_path) }
+    fn get_entity_file_paths(&self) -> Result<Vec<String>> { self.get_entity_file_paths() }
+
+    fn create_relationship(&self, rel: &Relationship) -> Result<()> { self.create_relationship(rel) }
+    fn get_relationships_from(&self, from_id: &str) -> Result<Vec<Relationship>> { self.get_relationships_from(from_id) }
+    fn get_relationships_to(&self, to_id: &str) -> Result<Vec<Relationship>> { self.get_relationships_to(to_id) }
+    fn delete_relationship(&self, from_id: &str, to_id: &str, rel_type: RelationshipType, ordinal: i32) -> Result<bool> { self.delete_relationship(from_id, to_id, rel_type, ordinal) }
+    fn delete_relationships_for(&self, entity_id: &str) -> Result<u64> { self.delete_relationships_for(entity_id) }
+
+    fn create_type_node(&self, input: TypeNodeInput) -> Result<TypeNode> { self.create_type_node(input) }
+    fn get_type_node(&self, id: &str) -> Result<Option<TypeNode>> { self.get_type_node(id) }
+    fn delete_type_node(&self, id: &str) -> Result<bool> { self.delete_type_node(id) }
+
+    fn create_chain(&self, input: ChainInput) -> Result<Chain> { self.create_chain(input) }
+    fn get_chain(&self, id: &str) -> Result<Option<Chain>> { self.get_chain(id) }
+    fn update_chain_phase(&self, id: &str, phase: ChainPhase) -> Result<Chain> { self.update_chain_phase(id, phase) }
+    fn set_chain_adr(&self, chain_id: &str, adr_id: &str) -> Result<()> { self.set_chain_adr(chain_id, adr_id) }
+    fn list_chains(&self, chain_type: Option<ChainType>, phase: Option<ChainPhase>) -> Result<Vec<Chain>> { self.list_chains(chain_type, phase) }
+    fn add_chain_entity(&self, chain_id: &str, entity_id: &str) -> Result<()> { self.add_chain_entity(chain_id, entity_id) }
+    fn get_chain_entities(&self, chain_id: &str) -> Result<Vec<String>> { self.get_chain_entities(chain_id) }
+
+    fn create_adr(&self, input: AdrInput) -> Result<Adr> { self.create_adr(input) }
+    fn get_adr(&self, id: &str) -> Result<Option<Adr>> { self.get_adr(id) }
+    fn delete_adr(&self, id: &str) -> Result<bool> { self.delete_adr(id) }
+
+    fn create_test_proves(&self, adr_id: &str, proves: &[(i32, &str)]) -> Result<()> { self.create_test_proves(adr_id, proves) }
+    fn get_test_proves(&self, adr_id: &str) -> Result<Vec<(i32, String)>> { self.get_test_proves(adr_id) }
+    fn delete_test_proves(&self, adr_id: &str) -> Result<u64> { self.delete_test_proves(adr_id) }
+
+    fn create_entity_snapshot(&self, entity: &Entity, chain_id: &str) -> Result<EntitySnapshot> { self.create_entity_snapshot(entity, chain_id) }
+    fn get_entity_snapshots(&self, entity_id: &str) -> Result<Vec<EntitySnapshot>> { self.get_entity_snapshots(entity_id) }
+
+    fn upsert_embedding(&self, entity_id: &str, embedding: &[f32]) -> Result<()> { self.upsert_embedding(entity_id, embedding) }
+    fn get_embedding(&self, entity_id: &str) -> Result<Option<Vec<f32>>> { self.get_embedding(entity_id) }
+    fn get_all_embeddings(&self) -> Result<Vec<(String, Vec<f32>)>> { self.get_all_embeddings() }
+    fn delete_embedding(&self, entity_id: &str) -> Result<bool> { self.delete_embedding(entity_id) }
+    fn count_embeddings(&self) -> Result<usize> { self.count_embeddings() }
+
+    fn upsert_file_snapshot(&self, snapshot: &FileSnapshot) -> Result<()> { self.upsert_file_snapshot(snapshot) }
+    fn get_file_snapshot(&self, file_path: &str) -> Result<Option<FileSnapshot>> { self.get_file_snapshot(file_path) }
+    fn list_file_snapshots(&self, state: Option<FileState>) -> Result<Vec<FileSnapshot>> { self.list_file_snapshots(state) }
+    fn update_file_snapshot_state(&self, file_path: &str, state: FileState, materialized_at: Option<i64>) -> Result<()> { self.update_file_snapshot_state(file_path, state, materialized_at) }
+    fn delete_file_snapshot(&self, file_path: &str) -> Result<bool> { self.delete_file_snapshot(file_path) }
+
+    fn detect_version_conflicts(&self, chain_id: &str, base_version: i64) -> Result<Vec<String>> { self.detect_version_conflicts(chain_id, base_version) }
+    fn detect_active_conflicts(&self, chain_id: &str) -> Result<Vec<String>> { self.detect_active_conflicts(chain_id) }
+    fn update_chain_base_version(&self, chain_id: &str, new_base: i64) -> Result<()> { self.update_chain_base_version(chain_id, new_base) }
 }
 
 // ================================================================

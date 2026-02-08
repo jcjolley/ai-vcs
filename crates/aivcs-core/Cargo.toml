@@ -36,14 +36,24 @@ tree-sitter-rust = "0.23"
 regex = "1"
 once_cell = "1"
 
+# Config
+toml = "0.8"
+
 # ONNX Runtime (optional — for local embedding generation)
 ort = { version = "2.0.0-rc.11", optional = true, features = ["download-binaries"] }
 tokenizers = { version = "0.20", optional = true }
 ndarray = { version = "0.16", optional = true }
 
+# PostgreSQL (optional — for collaborative multi-agent storage)
+postgres = { version = "0.19", optional = true }
+r2d2 = { version = "0.8", optional = true }
+r2d2_postgres = { version = "0.18", optional = true }
+pgvector = { version = "0.4", optional = true, features = ["postgres"] }
+
 [features]
 default = []
 onnx = ["dep:ort", "dep:tokenizers", "dep:ndarray"]
+postgresql = ["dep:postgres", "dep:r2d2", "dep:r2d2_postgres", "dep:pgvector"]
 
 [dev-dependencies]
 tempfile = "3"

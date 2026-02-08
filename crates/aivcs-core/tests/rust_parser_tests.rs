@@ -364,3 +364,65 @@ pub fn origin() -> Point {
     // Should have 1 import
     assert_eq!(result.imports.len(), 1);
 }
+
+// ================================================================
+// Implements & Extends Extraction
+// ================================================================
+
+#[test]
+fn test_rust_extract_implements() {
+    let source = r#"
+trait Display {
+    fn fmt(&self) -> String;
+}
+
+struct User {
+    name: String,
+}
+
+impl Display for User {
+    fn fmt(&self) -> String {
+        self.name.clone()
+    }
+}
+"#;
+    let parser = RustParser;
+    let parse_result = parser.parse(source, Path::new("src/lib.rs")).unwrap();
+    let extraction = parser.extract_data_flow(&parse_result);
+
+    // Find the Implements relationship
+    let implements_rels: Vec<_> = extraction
+        .relationships
+        .iter()
+        .filter(|r| r.rel_type == RelationshipType::Implements)
+        .collect();
+
+    assert_eq!(implements_rels.len(), 1);
+    assert_eq!(implements_rels[0].from_id, "lib.User");
+    assert_eq!(implements_rels[0].to_id, "lib.Display");
+}
+
+#[test]
+fn test_rust_extract_supertrait() {
+    let source = r#"
+trait Base {}
+trait Other {}
+
+trait Derived: Base + Other {
+    fn method(&self);
+}
+"#;
+    let parser = RustParser;
+    let parse_result = parser.parse(source, Path::new("src/lib.rs")).unwrap();
+    let extraction = parser.extract_data_flow(&parse_result);
+
+    let extends_rels: Vec<_> = extraction
+        .relationships
+        .iter()
+        .filter(|r| r.rel_type == RelationshipType::Extends)
+        .collect();
+
+    assert_eq!(extends_rels.len(), 2);
+    assert!(extends_rels.iter().any(|r| r.from_id == "lib.Derived" && r.to_id == "lib.Base"));
+    assert!(extends_rels.iter().any(|r| r.from_id == "lib.Derived" && r.to_id == "lib.Other"));
+}

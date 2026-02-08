@@ -1,6 +1,6 @@
 use crate::error::{AivcsError, Result};
 use crate::model::Entity;
-use crate::storage::SqliteStorage;
+use crate::storage::Storage;
 
 use super::backend::EmbeddingBackend;
 
@@ -16,12 +16,12 @@ pub struct SearchResult {
 /// For typical projects (<5K entities), this is sub-millisecond.
 /// When benchmarks show slowdown (>10K entities), swap in `usearch`.
 pub struct SemanticSearch<'a> {
-    storage: &'a SqliteStorage,
+    storage: &'a dyn Storage,
     backend: &'a dyn EmbeddingBackend,
 }
 
 impl<'a> SemanticSearch<'a> {
-    pub fn new(storage: &'a SqliteStorage, backend: &'a dyn EmbeddingBackend) -> Self {
+    pub fn new(storage: &'a dyn Storage, backend: &'a dyn EmbeddingBackend) -> Self {
         Self { storage, backend }
     }
 

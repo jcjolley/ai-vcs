@@ -141,6 +141,8 @@ fn extract_function(node: Node, source: &[u8], module_name: &str) -> Option<Pars
         signature: Some(signature),
         type_definition: None,
         children: Vec::new(),
+        implements: Vec::new(),
+        extends: Vec::new(),
     })
 }
 
@@ -177,8 +179,40 @@ fn extract_class(
                         signature: Some(signature),
                         type_definition: None,
                         children: Vec::new(),
+                        implements: Vec::new(),
+                        extends: Vec::new(),
                     };
                     children.push(method);
+                }
+            }
+        }
+    }
+
+    // Extract implements and extends clauses from heritage clauses
+    let mut implements = Vec::new();
+    let mut extends = Vec::new();
+
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if child.kind() == "class_heritage" {
+            let mut heritage_cursor = child.walk();
+            for heritage_child in child.children(&mut heritage_cursor) {
+                if heritage_child.kind() == "extends_clause" {
+                    // Extract the extended class name
+                    let mut extends_cursor = heritage_child.walk();
+                    for extends_child in heritage_child.children(&mut extends_cursor) {
+                        if extends_child.kind() == "identifier" || extends_child.kind() == "type_identifier" {
+                            extends.push(node_text(extends_child, source));
+                        }
+                    }
+                } else if heritage_child.kind() == "implements_clause" {
+                    // Extract implemented interface names
+                    let mut impl_cursor = heritage_child.walk();
+                    for impl_child in heritage_child.children(&mut impl_cursor) {
+                        if impl_child.kind() == "type_identifier" || impl_child.kind() == "identifier" {
+                            implements.push(node_text(impl_child, source));
+                        }
+                    }
                 }
             }
         }
@@ -202,6 +236,8 @@ fn extract_class(
             source: node_text(node, source),
         }),
         children,
+        implements,
+        extends,
     });
 }
 
@@ -233,6 +269,8 @@ fn extract_type_declaration(
             source: node_text(node, source),
         }),
         children: Vec::new(),
+        implements: Vec::new(),
+        extends: Vec::new(),
     })
 }
 
@@ -268,6 +306,8 @@ fn extract_variable_function(
                     signature: Some(signature),
                     type_definition: None,
                     children: Vec::new(),
+                    implements: Vec::new(),
+                    extends: Vec::new(),
                 });
             }
         }
@@ -600,6 +640,44 @@ fn extract_entity_data_flow(
             to_id: type_id,
             rel_type: RelationshipType::Defines,
             ordinal: 0,
+            metadata: None,
+        });
+    }
+
+    // Implements: class implements interfaces
+    for (i, interface_name) in entity.implements.iter().enumerate() {
+        // Extract module path from entity name
+        let module_path = entity.name.rsplitn(2, '.').nth(1).unwrap_or("");
+        let target_entity = if module_path.is_empty() {
+            interface_name.clone()
+        } else {
+            format!("{}.{}", module_path, interface_name)
+        };
+
+        relationships.push(Relationship {
+            from_id: entity.name.clone(),
+            to_id: target_entity,
+            rel_type: RelationshipType::Implements,
+            ordinal: i as i32,
+            metadata: None,
+        });
+    }
+
+    // Extends: class extends parent class
+    for (i, parent_name) in entity.extends.iter().enumerate() {
+        // Extract module path from entity name
+        let module_path = entity.name.rsplitn(2, '.').nth(1).unwrap_or("");
+        let target_entity = if module_path.is_empty() {
+            parent_name.clone()
+        } else {
+            format!("{}.{}", module_path, parent_name)
+        };
+
+        relationships.push(Relationship {
+            from_id: entity.name.clone(),
+            to_id: target_entity,
+            rel_type: RelationshipType::Extends,
+            ordinal: i as i32,
             metadata: None,
         });
     }

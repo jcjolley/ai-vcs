@@ -626,3 +626,89 @@ class Server {
 
     assert!(result.entities.len() >= 6); // Config + createServer + startServer + Server + listen + close
 }
+// ================================================================
+// Implements & Extends Extraction
+// ================================================================
+
+#[test]
+fn test_ts_extract_implements() {
+    let source = r#"
+interface Serializable {
+    serialize(): string;
+}
+
+class User implements Serializable {
+    serialize() { return "user"; }
+}
+"#;
+    let parser = TypeScriptParser;
+    let parse_result = parser.parse(source, Path::new("src/test.ts")).unwrap();
+    let extraction = parser.extract_data_flow(&parse_result);
+
+    // Find the Implements relationship
+    let implements_rels: Vec<_> = extraction
+        .relationships
+        .iter()
+        .filter(|r| r.rel_type == RelationshipType::Implements)
+        .collect();
+
+    assert_eq!(implements_rels.len(), 1);
+    assert_eq!(implements_rels[0].from_id, "test.User");
+    assert_eq!(implements_rels[0].to_id, "test.Serializable");
+}
+
+#[test]
+fn test_ts_extract_multiple_implements() {
+    let source = r#"
+interface A { }
+interface B { }
+
+class Foo implements A, B {
+}
+"#;
+    let parser = TypeScriptParser;
+    let parse_result = parser.parse(source, Path::new("src/test.ts")).unwrap();
+    let extraction = parser.extract_data_flow(&parse_result);
+
+    let implements_rels: Vec<_> = extraction
+        .relationships
+        .iter()
+        .filter(|r| r.rel_type == RelationshipType::Implements)
+        .collect();
+
+    assert_eq!(implements_rels.len(), 2);
+    assert!(implements_rels.iter().any(|r| r.from_id == "test.Foo" && r.to_id == "test.A"));
+    assert!(implements_rels.iter().any(|r| r.from_id == "test.Foo" && r.to_id == "test.B"));
+}
+
+#[test]
+fn test_ts_extract_extends() {
+    let source = r#"
+class User {
+    name: string;
+}
+
+class Admin extends User {
+    role: string;
+}
+"#;
+    let parser = TypeScriptParser;
+    let parse_result = parser.parse(source, Path::new("src/test.ts")).unwrap();
+    let extraction = parser.extract_data_flow(&parse_result);
+
+    let extends_rels: Vec<_> = extraction
+        .relationships
+        .iter()
+        .filter(|r| r.rel_type == RelationshipType::Extends)
+        .collect();
+
+    assert_eq!(extends_rels.len(), 1);
+    assert_eq!(extends_rels[0].from_id, "test.Admin");
+    assert_eq!(extends_rels[0].to_id, "test.User");
+}
+
+#[test]
+fn test_extends_from_str_roundtrip() {
+    assert_eq!(RelationshipType::Extends.as_str(), "extends");
+    assert_eq!(RelationshipType::from_str("extends"), Some(RelationshipType::Extends));
+}

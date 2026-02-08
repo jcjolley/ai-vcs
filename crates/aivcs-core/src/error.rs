@@ -30,6 +30,9 @@ pub enum AivcsError {
     #[error("database error: {0}")]
     Database(#[from] rusqlite::Error),
 
+    #[error("postgres error: {0}")]
+    PostgresDatabase(String),
+
     #[error("migration failed at version {version}: {reason}")]
     MigrationFailed { version: u32, reason: String },
 

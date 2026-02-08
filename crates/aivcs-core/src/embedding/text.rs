@@ -46,6 +46,7 @@ mod tests {
             state: EntityState::Implemented,
             version_ns: None,
             file_path: None,
+            intent: None,
             leading_comments: None,
             trailing_comments: None,
             created_at: 0,

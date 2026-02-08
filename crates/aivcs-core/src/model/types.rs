@@ -15,6 +15,7 @@ pub enum EntityKind {
     Type,
     Test,
     Macro,
+    File,
 }
 
 impl EntityKind {
@@ -27,6 +28,7 @@ impl EntityKind {
             Self::Type => "type",
             Self::Test => "test",
             Self::Macro => "macro",
+            Self::File => "file",
         }
     }
 
@@ -39,6 +41,7 @@ impl EntityKind {
             "type" => Some(Self::Type),
             "test" => Some(Self::Test),
             "macro" => Some(Self::Macro),
+            "file" => Some(Self::File),
             _ => None,
         }
     }
@@ -98,6 +101,7 @@ pub enum RelationshipType {
     // Entity → Entity
     Calls,
     Implements,
+    Extends,
     TestedBy,
     Contains,
     Imports,
@@ -121,6 +125,7 @@ impl RelationshipType {
         match self {
             Self::Calls => "calls",
             Self::Implements => "implements",
+            Self::Extends => "extends",
             Self::TestedBy => "tested_by",
             Self::Contains => "contains",
             Self::Imports => "imports",
@@ -142,6 +147,7 @@ impl RelationshipType {
         match s {
             "calls" => Some(Self::Calls),
             "implements" => Some(Self::Implements),
+            "extends" => Some(Self::Extends),
             "tested_by" => Some(Self::TestedBy),
             "contains" => Some(Self::Contains),
             "imports" => Some(Self::Imports),
@@ -317,6 +323,7 @@ pub struct Entity {
     pub state: EntityState,
     pub version_ns: Option<String>,
     pub file_path: Option<String>,
+    pub intent: Option<String>,
     pub leading_comments: Option<String>,
     pub trailing_comments: Option<String>,
     pub created_at: i64,
@@ -335,6 +342,8 @@ pub struct EntityInput {
     pub file_path: Option<String>,
     #[serde(default)]
     pub version_ns: Option<String>,
+    #[serde(default)]
+    pub intent: Option<String>,
 }
 
 /// Fields that can be updated on an entity. All Optional — only set fields are applied.
@@ -347,6 +356,7 @@ pub struct EntityUpdate {
     pub state: Option<EntityState>,
     pub version_ns: Option<Option<String>>,
     pub file_path: Option<Option<String>>,
+    pub intent: Option<Option<String>>,
     pub leading_comments: Option<Option<String>>,
     pub trailing_comments: Option<Option<String>>,
 }
@@ -395,6 +405,7 @@ pub struct Chain {
     pub chain_type: ChainType,
     pub name: String,
     pub phase: ChainPhase,
+    pub author: Option<String>,
     pub adr_id: Option<String>,
     pub started_at: i64,
     pub committed_at: Option<i64>,
@@ -406,6 +417,8 @@ pub struct Chain {
 pub struct ChainInput {
     pub chain_type: ChainType,
     pub name: String,
+    #[serde(default)]
+    pub author: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -456,6 +469,7 @@ pub struct EntitySnapshot {
     pub source: Option<String>,
     pub file_path: Option<String>,
     pub version_ns: Option<String>,
+    pub intent: Option<String>,
     pub snapshot_at: i64,
 }
 
@@ -522,6 +536,8 @@ pub struct ParsedEntity {
     pub signature: Option<FunctionSignature>,
     pub type_definition: Option<TypeDefinition>,
     pub children: Vec<ParsedEntity>,
+    pub implements: Vec<String>,
+    pub extends: Vec<String>,
 }
 
 #[derive(Debug, Clone)]

@@ -1,7 +1,9 @@
+pub mod plain;
 pub mod rust;
 pub mod typescript;
 mod type_string;
 
+pub use plain::PlainParser;
 pub use rust::RustParser;
 pub use typescript::TypeScriptParser;
 pub use type_string::{parse_type_string, TypeStringInfo};
@@ -9,7 +11,7 @@ pub use type_string::{parse_type_string, TypeStringInfo};
 use std::path::Path;
 
 use crate::error::Result;
-use crate::model::{ParseResult, ExtractionResult};
+use crate::model::{EntityKind, ParseResult, ExtractionResult};
 
 /// Trait for language-specific parsers.
 /// Each implementation handles one source language (TypeScript, Rust, etc.)
@@ -23,6 +25,12 @@ pub trait LanguageParser {
 
     /// Language identifier (e.g., "typescript", "rust").
     fn language_id(&self) -> &str;
+
+    /// The entity kind to create for the top-level file entity.
+    /// Code parsers return Module; non-code parsers return File.
+    fn file_entity_kind(&self) -> EntityKind {
+        EntityKind::Module
+    }
 }
 
 /// Infer a module name from a file path.
@@ -38,11 +46,15 @@ pub fn module_name_from_path(file_path: &Path) -> String {
         .or_else(|| path_str.strip_prefix("lib/"))
         .unwrap_or(&path_str);
 
-    // Remove extension
+    // Remove extension (known code extensions first, then any extension)
     let without_ext = stripped
         .strip_suffix(".ts")
         .or_else(|| stripped.strip_suffix(".tsx"))
         .or_else(|| stripped.strip_suffix(".rs"))
+        .or_else(|| {
+            // Strip any extension (last dot segment) for non-code files
+            stripped.rfind('.').map(|i| &stripped[..i])
+        })
         .unwrap_or(stripped);
 
     // Handle index/mod files — strip the trailing /index, /mod, /lib
@@ -80,5 +92,10 @@ mod tests {
         assert_eq!(module_name_from_path(Path::new("src/lib.rs")), "lib");
         assert_eq!(module_name_from_path(Path::new("src/parser/rust.rs")), "parser.rust");
         assert_eq!(module_name_from_path(Path::new("src/main.rs")), "main");
+        // Non-code files (arbitrary extensions)
+        assert_eq!(module_name_from_path(Path::new("terraform/main.tf")), "terraform.main");
+        assert_eq!(module_name_from_path(Path::new("docker-compose.yaml")), "docker-compose");
+        assert_eq!(module_name_from_path(Path::new("Dockerfile")), "Dockerfile");
+        assert_eq!(module_name_from_path(Path::new("src/config.json")), "config");
     }
 }

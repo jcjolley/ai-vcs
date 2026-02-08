@@ -3,7 +3,7 @@ use std::path::Path;
 use crate::error::Result;
 use crate::model::*;
 use crate::parser::LanguageParser;
-use crate::storage::SqliteStorage;
+use crate::storage::Storage;
 
 use super::traversal::{GraphTraversal, TraversalDirection};
 
@@ -71,12 +71,12 @@ pub struct WhatIfMetrics {
 // ================================================================
 
 pub struct WhatIfAnalysis<'a> {
-    storage: &'a SqliteStorage,
+    storage: &'a dyn Storage,
     graph: GraphTraversal<'a>,
 }
 
 impl<'a> WhatIfAnalysis<'a> {
-    pub fn new(storage: &'a SqliteStorage) -> Self {
+    pub fn new(storage: &'a dyn Storage) -> Self {
         let graph = GraphTraversal::new(storage);
         Self { storage, graph }
     }

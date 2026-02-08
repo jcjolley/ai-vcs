@@ -40,7 +40,14 @@ Between those moments, everything lives in the graph + snapshots.
 
 ### 5. Relationships Are First-Class
 
-Git knows nothing about relationships between code elements. AI-VCS tracks 16 relationship types: who calls whom, what types a function consumes and produces, what tests cover what entities, containment hierarchies, and more. This enables impact analysis that git can't do.
+Git knows nothing about relationships between code elements. AI-VCS tracks 17 relationship types across four categories:
+
+- **Structural:** Contains, Imports, Exports, Extends, Implements
+- **Behavioral:** Calls, TestedBy, Documents
+- **Data flow:** Consumes, Produces, Throws, Defines
+- **Type:** GenericOf, TypeParam, UnionOf, IntersectionOf, FieldOf
+
+This enables impact analysis that git can't do — you can trace how a signature change propagates through callers, implementors, and consumers.
 
 ### 6. Two Tiers: Local and Collaborative
 
@@ -62,12 +69,10 @@ git init
 ```bash
 aivcs init --name my-project
 # Creates .aivcs/ directory with:
-#   config.toml — project configuration (languages, test commands, source roots)
-#   aivcs.db — SQLite database (or PostgreSQL connection)
-# Runs migrations, seeds primitive types (string, number, bool, etc.)
+#   aivcs.db — SQLite database (runs schema migrations automatically)
 ```
 
-**Difference:** AI-VCS has more up-front configuration because it needs to know how to parse and test your code. Git doesn't care about language.
+**Difference:** AI-VCS creates a database rather than a `.git` directory. Language detection is automatic based on file extension during ingest.
 
 ---
 
@@ -81,16 +86,37 @@ git commit -m "Initial import"
 
 **AI-VCS:**
 ```bash
-# Recursive import — processes all files matching configured extensions
-aivcs ingest --recursive src/
+# Recursive import — discovers files via git ls-files (or directory walk)
+aivcs ingest --recursive
 
 # Or single file:
 aivcs ingest src/auth/login.ts
 ```
 
-Each file is parsed with tree-sitter. The system extracts entities, types, relationships, file preambles, and orphan comments. A propagation chain is created for the import with auto-generated ADRs. After import, you can query "what types does `auth.login` consume?" — git can't answer that.
+Each file is processed based on its extension:
+- **Code files** (`.ts`, `.tsx`, `.rs`) are parsed with tree-sitter to extract entities
+- **Non-code files** (Terraform, YAML, Dockerfiles, etc.) are tracked as File entities with full content
 
-**Recursive behavior:** Walks the directory, processes files in dependency-aware order (files with no imports first), creates a single propagation chain for the entire import, and reports per-file errors without aborting.
+For code files, the parser extracts:
+
+- **Module entities** — one per file (e.g., `auth.login` module for `src/auth/login.ts`)
+- **Code entities** — functions, classes, types, tests, interfaces, and their methods
+- **Contains relationships** — module→entity, class→method (structural hierarchy)
+- **Exports relationships** — module→exported entity (with `is_default` metadata)
+- **Imports relationships** — importing module→imported entity (cross-file, with source path metadata)
+- **Implements relationships** — class→interface, struct→trait (when target exists in graph)
+- **Extends relationships** — class→parent class, trait→supertrait (when target exists in graph)
+- **DataFlow relationships** — Consumes, Produces, Throws, Defines (from type signatures)
+
+For non-code files, ingest creates a single **File entity** with the full content stored as source. No sub-entities are extracted.
+
+After import, you can query "what types does `auth.login` consume?" — git can't answer that.
+
+**Notes:**
+- The `intent` field is NOT populated by ingest — it requires agent enrichment (see "Entity Intent" below)
+- Implements/Extends are only created when the target entity exists in the graph (external interfaces are skipped silently)
+- Use `--force` to re-ingest files that haven't changed since last ingest
+- Binary files, lock files, and common generated directories (node_modules, target, .git) are automatically excluded
 
 ---
 
@@ -105,32 +131,37 @@ git commit -m "Add login function"
 
 **AI-VCS (lightweight scaffolding):**
 ```
-# Create entity stub — tracked in an exploration chain, no ADR needed
+# Create entity stub — immediately available in the graph
 aivcs_entity({
   action: "create",
   name: "auth.login",
   kind: "function",
-  source: "export function login(user: string, pass: string): string { ... }"
+  source: "export function login(user: string, pass: string): string { ... }",
+  intent: "Authenticate users against the credential store and issue session tokens"
 })
 # → Entity created in DEFINED state
+# → Intent stored (optional but recommended — explains WHY this entity exists)
+
+# Iterate on the source via patches (tracked in an exploration chain)
+aivcs_patch({
+  entityName: "auth.login",
+  source: "export function login(user: string, pass: string): string { /* v2 */ }"
+})
 # → Exploration chain auto-created: "patch: auth.login"
-# → Types and relationships extracted from source
 ```
 
 **AI-VCS (full commit):**
 ```
-# Option A: Fresh commit with full ceremony
 aivcs_commit({
   entityName: "auth.login",
-  kind: "function",
   type: "feature",
   context: "Users need to authenticate",
+  author: "josh",
   acceptance_criteria: [
     "login accepts username and password parameters",
     "login returns a session token on success",
     "login throws AuthError on invalid credentials"
   ],
-  testSource: "... vitest test code ...",
   testProves: [
     "login accepts username and",
     "login returns a session token",
@@ -138,19 +169,11 @@ aivcs_commit({
   ],
   implementationSource: "export function login(user: string, pass: string): string { ... }"
 })
-
-# Option B: Promote the exploration chain from scaffolding
-aivcs_commit({
-  chain_id: "tx_exploration_abc",    # Promote this exploration chain
-  entityName: "auth.login",
-  acceptance_criteria: [...],
-  testSource: "...",
-  testProves: [...]
-  # No implementationSource needed — uses source already in graph from aivcs_entity
-})
+# → Creates entity, ADR, chain, snapshots in one atomic operation
+# → Chain committed with author attribution
 ```
 
-**Difference:** Two paths depending on certainty. Exploration for sketching, full commit for production. Both are tracked.
+**Difference:** Two paths depending on certainty. Entity create + patch for iterating, full commit for production-ready work. Both are tracked.
 
 ---
 
@@ -182,13 +205,12 @@ aivcs_patch({
 
 # Happy with it? Commit:
 aivcs_commit({
-  chain_id: "tx_exploration_abc",
   entityName: "auth.login",
   type: "bugfix",
   root_cause: "Login didn't handle empty password",
   acceptance_criteria: ["login throws AuthError when password is empty"],
-  testSource: "...",
-  testProves: ["login throws AuthError when password"]
+  testProves: ["login throws AuthError when password"],
+  implementationSource: "export function login(user: string, pass: string): string { /* final */ }"
 })
 
 # Not happy? Discard all patches:
@@ -213,26 +235,26 @@ git status
 aivcs_status()
 # Returns:
 #   version: 42
-#   files: { total: 15, snapshot_only: 10, materialized: 3, drifted: 2,
-#            driftedPaths: ["src/auth/login.ts", "src/models/user.ts"] }
-#   chains: {
-#     active: 2, blocked: 0, exploration: 1,
-#     activeChains: [
-#       { id: "tx_abc", name: "patch: auth.login", type: "exploration",
-#         phase: "IMPLEMENT", entities: ["auth.login", "auth.validate"] },
-#       { id: "tx_def", name: "add OAuth support", type: "transaction",
-#         phase: "SPECIFY", entities: ["auth.oauth"] }
-#     ]
-#   }
-#   entities: { total: 87, dirty: 2,
-#     byState: { DEFINED: 5, SPECIFIED: 3, IMPLEMENTED: 75, FAILING: 2, DEPRECATED: 2 } }
+#   entities: { total: 87, implemented: 75, defined: 12 }
+#   chains: { total: 5, in_flight: 2 }
+#   embeddings: 87
+```
+
+For more detail, use the CLI:
+```bash
+aivcs status
+# Shows entity counts by state (DEFINED, IMPLEMENTED, etc.)
+# Shows chain summary
+
+aivcs drift
+# Detects files on disk that have drifted from graph snapshots
+# Returns: drifted file paths + hash mismatches
 ```
 
 **Difference:** Git status is file-centric ("what files changed?"). AI-VCS status shows:
-- **Dirty entities** (in active exploration chains = uncommitted work)
-- **File pipeline health** (drifted files that need resolution)
-- **Chain activity** (what's in progress, what's blocked)
-- **Entity health** (any failing or defined-but-not-implemented?)
+- **Entity health** (how many defined vs implemented?)
+- **Chain activity** (how many in-flight chains?)
+- **Drift detection** (via separate `aivcs drift` command)
 
 ---
 
@@ -246,22 +268,20 @@ git diff HEAD~1             # Compared to last commit
 git diff branch1..branch2   # Between branches
 ```
 
-**AI-VCS (retrospective — what already changed):**
+**AI-VCS (retrospective — what snapshots exist):**
 ```
 aivcs_history({
-  entity: "auth.login",
-  include: ["diff"]
+  entityName: "auth.login",
+  limit: 10
 })
-# Returns:
-#   diff: {
-#     hasUncommitted: true,
-#     chain: { id: "tx_abc", name: "patch: auth.login" },
-#     source: {
-#       before: "export function login(user: string, pass: string): string { /* old */ }",
-#       after:  "export function login(user: string, pass: string, mfa?: string): string { /* new */ }"
-#     }
-#   }
+# Returns snapshots — each is a point-in-time capture of the entity:
+#   snapshots: [
+#     { id: "snap_...", chain_id: "tx_abc", state: "IMPLEMENTED", snapshot_at: ..., has_source: true },
+#     { id: "snap_...", chain_id: "tx_def", state: "DEFINED", snapshot_at: ..., has_source: false }
+#   ]
 ```
+
+To compare snapshots, retrieve the full source from each via `aivcs_get` and diff them yourself.
 
 **AI-VCS (forward-looking — what would break?):**
 ```
@@ -272,9 +292,9 @@ aivcs_whatIf({
 # Returns: contract changes, affected entities, breaking changes, risk score
 ```
 
-**Difference:** Git diff is line-by-line text comparison. AI-VCS has two diff modes:
-- `aivcs_history` with `include: ["diff"]` — compares current state against last committed snapshot (like `git diff`)
-- `aivcs_whatIf` — semantic forward-looking analysis (no git equivalent)
+**Difference:** Git diff is line-by-line text comparison. AI-VCS has:
+- `aivcs_history` — shows entity snapshots over time (state changes, chain associations)
+- `aivcs_whatIf` — semantic forward-looking impact analysis (no git equivalent)
 
 ---
 
@@ -290,41 +310,31 @@ git blame src/auth/login.ts      # Line-by-line attribution
 **AI-VCS (entity history):**
 ```
 aivcs_history({
-  entity: "auth.login",
-  include: ["all"]
+  entityName: "auth.login",
+  limit: 10
 })
-# Returns:
-#   previousNames: ["auth.authenticate"]
-#   adrs: [{ id, type, acceptance_criteria, context }]
-#   chains: [{ id, name, type, phase, started_at, committed_at }]
-#   timeline: [
-#     { type: "created", timestamp: ..., description: "..." },
-#     { type: "patch", timestamp: ..., description: "...", chain_id: "tx_abc" },
-#     { type: "chain_commit", timestamp: ..., description: "..." },
-#     { type: "rename", timestamp: ..., description: "auth.authenticate → auth.login" }
+# Returns snapshots — point-in-time captures linked to chains:
+#   entity: "auth.login"
+#   snapshots: [
+#     { id: "snap_...", chain_id: "tx_abc", state: "IMPLEMENTED", snapshot_at: ..., has_source: true },
+#     { id: "snap_...", chain_id: "tx_def", state: "DEFINED", snapshot_at: ..., has_source: false }
 #   ]
 ```
 
-**AI-VCS (project-wide log):**
-```
-aivcs_history({ limit: 20 })
-# No entity parameter → project-wide log
-# Returns:
-#   log: [
-#     { chain: { id, name: "add OAuth support", committed_at: ... },
-#       entities: ["auth.oauth", "auth.oauthCallback"],
-#       adr: { type: "feature", context: "OAuth 2.0 support" } },
-#     { chain: { id, name: "fix empty password", committed_at: ... },
-#       entities: ["auth.login"],
-#       adr: { type: "bugfix", context: "Login didn't validate empty passwords" } }
-#   ]
+**AI-VCS (project-wide log via CLI):**
+```bash
+aivcs history
+# Returns recent chains with their commit status:
+#   Chains:
+#     tx_abc  "feature: auth.login"     COMMITTED  2024-01-15
+#     tx_def  "bugfix: auth.validate"   COMMITTED  2024-01-14
 ```
 
-**Difference:** Git history records *what* changed (diffs). AI-VCS records *why* (ADRs) and *what* (entity snapshots) and *how it was validated* (test_proves). Every change traces back to a documented decision. Project-wide log is the equivalent of `git log`.
+**Difference:** Git history records *what* changed (diffs). AI-VCS records *why* (ADRs linked to chains) and *what* (entity snapshots). Every change traces back to a documented decision.
 
 ---
 
-### Scenario 8: Branching (Work on Multiple Things in Parallel)
+### Scenario 8: Branching (Work on Multiple Things in Parallel) *(Collaborative Tier — Planned)*
 
 **Git:**
 ```bash
@@ -363,7 +373,7 @@ aivcs_branch({ action: "switch", name: "main" })
 
 ---
 
-### Scenario 9: Merging
+### Scenario 9: Merging *(Collaborative Tier — Planned)*
 
 **Git:**
 ```bash
@@ -379,16 +389,17 @@ git commit
 ```
 # Chain is BLOCKED — another chain committed changes to the same entity
 # 1. Inspect what changed
-aivcs_history({ entity: "auth.login", include: ["diff"] })
+aivcs_get({ name: "auth.login", include: ["source"] })
+aivcs_history({ entityName: "auth.login" })
 
-# 2. Rebase chain (update base_version, BLOCKED → IMPLEMENT)
-aivcs_commit({ chain_id: "tx_blocked", ... })
+# 2. Abandon the blocked chain
+aivcs_abandon({ chain_id: "tx_blocked" })
 
-# 3. Re-patch with updated implementation
-aivcs_patch({ entity: "auth.login", chain_id: "tx_blocked", source: "... updated ..." })
+# 3. Re-patch with updated implementation against the new baseline
+aivcs_patch({ entityName: "auth.login", source: "... updated ..." })
 
-# 4. Re-commit
-aivcs_commit({ chain_id: "tx_blocked", ... })
+# 4. Commit
+aivcs_commit({ entityName: "auth.login", ... })
 ```
 
 **AI-VCS (collaborative tier — semantic branch merge):**
@@ -431,13 +442,6 @@ aivcs_abandon({ chain_id: "tx_exploration_abc" })
 # Equivalent to: git checkout -- .
 ```
 
-**AI-VCS (revert a single entity's patches):**
-```
-aivcs_patch({ entity: "auth.login", revert: true })
-# → Restores auth.login to its pre-chain state within the current exploration chain
-# Equivalent to: git checkout -- src/auth/login.ts
-```
-
 **AI-VCS (revert a committed change):**
 ```
 # Reverts go through the full commit pipeline with an ADR explaining why
@@ -452,7 +456,7 @@ aivcs_commit({
 })
 ```
 
-**Difference:** Uncommitted revert is instant (abandon chain or per-entity revert). Committed revert is intentionally a full pipeline operation — the revert itself becomes a documented decision with an ADR explaining why.
+**Difference:** Uncommitted revert is instant (abandon the whole chain). Committed revert is intentionally a full pipeline operation — the revert itself becomes a documented decision with an ADR explaining why.
 
 ---
 
@@ -467,15 +471,15 @@ git log -S "login" --all            # Find commits that added/removed "login"
 **AI-VCS:**
 ```
 aivcs_search({
-  query: "authentication login function",
-  kind: "function",
+  query: "authentication login",
   limit: 10
 })
-# Returns semantically similar entities, ranked by embedding similarity
-# Finds "authenticate", "verifyCredentials", "signIn" — not just exact text matches
+# Currently: substring matching on entity names
+# Returns entities whose names contain the query terms
+# Future: semantic search via embeddings (infrastructure exists, needs real embedding backend)
 ```
 
-**Difference:** Git search is text-based. AI-VCS search is **semantic** — 384-dim embeddings via MiniLM, with pgvector HNSW indexing on the collaborative tier. On branches, search is branch-aware: modified entities use branch-specific embeddings.
+**Difference:** Git search is file-level text grep. AI-VCS search operates on the entity graph — you search for entities by name, kind, or (eventually) semantic similarity. Even with substring matching, searching entities is more precise than searching files because entities have names, kinds, and relationships.
 
 ---
 
@@ -546,12 +550,12 @@ aivcs_commit({
   entityName: "auth.login",
   type: "test",
   acceptance_criteria: ["login is tested for empty password case"],
-  testSource: "describe('login', () => { it('rejects empty password', ...) })",
-  testProves: ["login is tested for empty password"]
+  testProves: ["login is tested for empty password"],
+  implementationSource: "describe('login', () => { it('rejects empty password', ...) })"
 })
 ```
 
-**Difference:** Tests are semantically linked to entities via `tested_by` relationships and `test_proves` records. You can query "which tests cover `auth.login`?" and "which acceptance criteria are proven?" — git can't answer either.
+**Difference:** Tests are semantically linked to entities via `test_proves` records and ADRs. You can query which acceptance criteria are proven — git can't answer that.
 
 ---
 
@@ -585,23 +589,22 @@ aivcs_whatIf({
 
 **AI-VCS:**
 ```
-# Materialize files so the compiler can see them
-aivcs render --materialize --all
+# Materialize a specific file so the compiler can see it
+aivcs_render({ file_path: "src/auth/login.ts", materialize: true })
 
-# Run tests (auto-materializes needed files)
-aivcs test auth.login
-
-# Build (auto-materializes)
-aivcs build
+# Materialize all files via CLI
+aivcs render --all
 ```
 
-**Difference:** Since files don't normally exist on disk, you must materialize them. But `test`, `build`, and `commit` auto-materialize, so in practice you rarely do it manually.
+After materializing, run your existing test runner and build tools directly (vitest, cargo test, tsc, etc.).
 
-**Usability note:** `ls src/` might show nothing. The code exists in the graph, not on disk.
+**Difference:** Since files don't normally exist on disk, you must materialize them before external tools can see them. The entity graph is the source of truth; files are derived views.
+
+**Usability note:** `ls src/` might show nothing until you materialize. The code exists in the graph, not on disk.
 
 ---
 
-### Scenario 17: Collaboration (Multiple Agents)
+### Scenario 17: Collaboration (Multiple Agents) *(Collaborative Tier — Planned)*
 
 **Git:**
 ```bash
@@ -639,7 +642,7 @@ aivcs_entity({ action: "create", name: "api.rateLimiter", ... })
 
 ---
 
-### Scenario 18: Merge Requests (Code Review)
+### Scenario 18: Merge Requests (Code Review) *(Collaborative Tier — Planned)*
 
 **Git:**
 ```bash
@@ -718,7 +721,7 @@ A maintainer reviews an MR in 30 seconds instead of 30 minutes.
 
 ---
 
-### Scenario 19: Tagging / Releases
+### Scenario 19: Tagging / Releases *(Planned)*
 
 **Git:**
 ```bash
@@ -776,7 +779,7 @@ No explicit stash/pop needed. Exploration chains persist until committed or aban
 
 ---
 
-### Scenario 21: Contributing to a Large OSS Project (No Git Equivalent)
+### Scenario 21: Contributing to a Large OSS Project *(Collaborative Tier — Planned)*
 
 This is the scenario that makes entity-first VCS transformative. Consider a project with 50,000 entities.
 
@@ -834,23 +837,61 @@ This is not possible with git. Git requires cloning the full repo, reading files
 
 ---
 
+## Entity Intent
+
+Every entity has an optional `intent` field that captures the designer's motivation — why this entity exists and what problem it solves. Intent is distinct from other forms of documentation:
+
+- **Source code** tells you WHAT the entity does (implementation).
+- **ADRs** tell you WHAT WAS DECIDED (context, alternatives, consequences).
+- **Intent** tells you WHY THIS EXISTS (designer motivation, problem being solved).
+
+Intent is not populated by `aivcs ingest` — it requires human or agent enrichment. When onboarding an existing codebase, the recommended workflow is:
+
+1. Ingest to get structural entities and relationships
+2. Walk high-connectivity entities and write `intent` based on reading source + relationships
+3. Prioritize entities that are called by many others (high fan-in)
+
+**Good intent:** "Rate-limit API endpoints to prevent abuse and ensure fair resource allocation across tenants"
+
+**Bad intent:** "This function does rate limiting" (just restates the name — adds no insight)
+
+Set intent via `aivcs_entity`:
+```
+aivcs_entity({
+  action: "update",
+  name: "api.rateLimiter",
+  intent: "Prevent API abuse by enforcing per-tenant request quotas with sliding window algorithm"
+})
+```
+
+---
+
 ## Summary
 
-### Tool Reference (11 MCP Tools)
+### Tool Reference (13 MCP Tools)
 
 | Tool | Purpose | Git Equivalent |
 |------|---------|----------------|
-| `aivcs_get` | Read entity with context | `cat file` + grep |
+| `aivcs_get` | Read entity with context (source, relationships, intent) | `cat file` + grep |
+| `aivcs_list` | List entities with filters (kind, state) | `ls` / `find` |
 | `aivcs_search` | Semantic search | `git grep` (but semantic) |
 | `aivcs_history` | Entity or project history, with diff | `git log`, `git diff` |
 | `aivcs_whatIf` | Impact analysis | *(no equivalent)* |
 | `aivcs_patch` | Edit entity source (tracked) | Edit file in working copy |
-| `aivcs_commit` | Full commit pipeline or promote chain | `git commit` |
-| `aivcs_entity` | CRUD: create, update, rename, deprecate, delete | `git add`, `git rm`, `git mv` |
+| `aivcs_commit` | Full commit pipeline with ADR, author | `git commit` |
+| `aivcs_entity` | CRUD + intent: create, update, rename, deprecate, delete | `git add`, `git rm`, `git mv` |
+| `aivcs_relate` | Create or delete entity relationships | *(no equivalent)* |
+| `aivcs_relationships` | Query relationships for an entity | *(no equivalent)* |
 | `aivcs_abandon` | Discard uncommitted work | `git checkout -- .` |
 | `aivcs_render` | Generate files from graph | *(files always exist in git)* |
-| `aivcs_ingest` | Import files into graph | `git add` (but with parsing) |
 | `aivcs_status` | Project health + dirty entities | `git status` |
+
+**CLI-only tools** (not available via MCP):
+
+| Tool | Purpose |
+|------|---------|
+| `aivcs ingest` | Import files into graph (recursive, with parsing) |
+| `aivcs drift` | Detect filesystem drift from graph snapshots |
 
 ### Collaborative Tier Additional Tools
 
@@ -870,3 +911,4 @@ This is not possible with git. Git requires cloning the full repo, reading files
 6. **Merge is semantic, not textual.** The system understands contracts.
 7. **MRs are self-documenting.** ADRs, impact analysis, and test coverage are built in.
 8. **Context is minimal.** You only need the entities you're touching, not the whole project.
+9. **Every entity has intent.** Source is what, ADR is how, intent is why.

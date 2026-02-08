@@ -10,11 +10,33 @@ struct Migration {
 }
 
 /// All migrations in order. Add new migrations to the end.
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    description: "Initial schema: entities, types, relationships, chains, ADRs, snapshots",
-    sql: include_str!("../../../../migrations/001_initial.sql"),
-}];
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        description: "Initial schema: entities, types, relationships, chains, ADRs, snapshots",
+        sql: include_str!("../../../../migrations/001_initial.sql"),
+    },
+    Migration {
+        version: 2,
+        description: "Add intent field to entities and entity_snapshots",
+        sql: include_str!("../../../../migrations/002_add_intent.sql"),
+    },
+    Migration {
+        version: 3,
+        description: "Add author field to chains",
+        sql: include_str!("../../../../migrations/003_add_author.sql"),
+    },
+    Migration {
+        version: 4,
+        description: "Add extends to relationship type constraint",
+        sql: include_str!("../../../../migrations/004_add_extends_relationship.sql"),
+    },
+    Migration {
+        version: 5,
+        description: "Add file to entity kind constraint",
+        sql: include_str!("../../../../migrations/005_add_file_entity_kind.sql"),
+    },
+];
 
 /// Run all pending migrations on the given connection.
 /// Creates the schema_version table if it doesn't exist.
@@ -41,6 +63,11 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
             continue;
         }
 
+        // Temporarily disable foreign keys for table-recreation migrations.
+        // PRAGMA foreign_keys can't be changed inside a transaction, so we
+        // toggle it outside, run the migration in a transaction, then re-enable.
+        conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+
         let tx = conn.unchecked_transaction()?;
         tx.execute_batch(migration.sql).map_err(|e| {
             AivcsError::MigrationFailed {
@@ -56,6 +83,8 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
         )?;
 
         tx.commit()?;
+
+        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
     }
 
     Ok(())
@@ -76,7 +105,7 @@ mod tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(version, 1);
+        assert_eq!(version, 5);
     }
 
     #[test]
@@ -91,6 +120,6 @@ mod tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(count, 1);
+        assert_eq!(count, 5);
     }
 }

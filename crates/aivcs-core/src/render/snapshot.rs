@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 
 use crate::error::{AivcsError, Result};
 use crate::model::*;
-use crate::storage::SqliteStorage;
+use crate::storage::Storage;
 
 use super::{ImportStatement, LanguageRenderer};
 
@@ -32,12 +32,12 @@ pub enum DriftStatus {
 
 /// Manages file snapshots: rendering, materialization, and drift detection.
 pub struct SnapshotManager<'a> {
-    storage: &'a SqliteStorage,
+    storage: &'a dyn Storage,
     project_root: &'a Path,
 }
 
 impl<'a> SnapshotManager<'a> {
-    pub fn new(storage: &'a SqliteStorage, project_root: &'a Path) -> Self {
+    pub fn new(storage: &'a dyn Storage, project_root: &'a Path) -> Self {
         Self {
             storage,
             project_root,
